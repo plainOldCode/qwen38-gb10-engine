@@ -46,9 +46,10 @@ def main() -> int:
     head = _node(head_command, args.head_interface, args.expected)
     document: dict[str, Any] = {"expected_min_mtu": args.expected, "head": head}
     if args.worker_ssh:
+        worker_path = f"/sys/class/net/{args.worker_interface}/mtu"
         worker_command = [
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", args.worker_ssh,
-            "sh", "-lc", f"cat {shlex.quote('/sys/class/net/' + args.worker_interface + '/mtu')}",
+            "sh", "-lc", shlex.quote(f"cat {shlex.quote(worker_path)}"),
         ]
         document["worker"] = _node(worker_command, args.worker_interface, args.expected)
     else:

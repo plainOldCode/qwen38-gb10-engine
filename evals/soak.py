@@ -17,22 +17,73 @@ if __package__ in {None, ""}:
 
 from engine.q38_gb10.canary import RawTokenCanary
 from engine.q38_gb10.evidence import write_artifact
-from evals.bang_loop_repro import OpenAIStreamClient, Workload
+from evals.bang_loop_repro import OpenAIStreamClient, Workload, _token_count
+from evals.throughput_energy import _hardware_preflight
 
 
-def soak_manifest(*, duration_seconds: int, concurrency: int, model: str) -> dict[str, Any]:
+SOAK_TRAFFIC: tuple[dict[str, Any], ...] = (
+    {
+        "name": "native-256k-thinking-tools",
+        "thinking": True,
+        "tools": True,
+        # Leave a small envelope for the system message and deterministic
+        # suffix while still exercising the native 262,144-token boundary.
+        "context_target": 260_000,
+        "fresh_tail_target": 0,
+    },
+    {
+        "name": "190k-prefix-extension",
+        "thinking": True,
+        "tools": True,
+        "context_target": 190_000,
+        "fresh_tail_target": 32_000,
+    },
+    {
+        "name": "120k-thinking",
+        "thinking": True,
+        "tools": False,
+        "context_target": 120_000,
+        "fresh_tail_target": 0,
+    },
+    {
+        "name": "32k-thinking",
+        "thinking": True,
+        "tools": False,
+        "context_target": 32_000,
+        "fresh_tail_target": 4_000,
+    },
+    {
+        "name": "1k-nonthinking-control",
+        "thinking": False,
+        "tools": False,
+        "context_target": 1_024,
+        "fresh_tail_target": 256,
+    },
+)
+
+
+def soak_manifest(*, duration_seconds: int, concurrency: int, model: str, worker_ssh: str | None = None) -> dict[str, Any]:
+    token_counts = []
+    for item in SOAK_TRAFFIC:
+        prompt = Workload(
+            context_target=int(item["context_target"]),
+            fresh_tail_target=int(item["fresh_tail_target"]),
+        ).prompt(cycle=0, fresh=False)
+        count, exact = _token_count(prompt)
+        token_counts.append({"name": item["name"], "prompt_tokens": count, "exact": exact})
     return {
         "case": "native-256k-mixed-traffic-soak",
         "duration_seconds": duration_seconds,
         "concurrency": concurrency,
         "model": model,
         "clock_mhz": 2000,
+        "worker_ssh": worker_ssh,
+        "hardware_preflight_required": True,
+        "native_context_length": 262_144,
         "raw_token_transport": "non-stream return_token_ids=true",
-        "traffic": [
-            {"thinking": True, "tools": True, "context_target": 1024, "fresh_tail_target": 256},
-            {"thinking": True, "tools": False, "context_target": 1024, "fresh_tail_target": 0},
-            {"thinking": False, "tools": False, "context_target": 256, "fresh_tail_target": 64},
-        ],
+        "traffic": [dict(item) for item in SOAK_TRAFFIC],
+        "prompt_token_counts": token_counts,
+        "token_count_exact": bool(token_counts) and all(item["exact"] for item in token_counts),
     }
 
 
@@ -44,21 +95,38 @@ def main() -> int:
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=64)
     parser.add_argument("--api-key", default=None)
+    parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH") or os.environ.get("Q38_WORKER_SSH"), help="SSH target for paired clock/MTU checks")
+    parser.add_argument("--skip-hardware-preflight", action="store_true", help="diagnostic only: skip paired clock/MTU checks")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     if args.duration_seconds < 1 or args.concurrency < 1 or args.max_tokens < 1:
         parser.error("duration, concurrency, and max-tokens must be positive")
-    manifest = soak_manifest(duration_seconds=args.duration_seconds, concurrency=args.concurrency, model=args.model)
+    manifest = soak_manifest(duration_seconds=args.duration_seconds, concurrency=args.concurrency, model=args.model, worker_ssh=args.worker_ssh)
     if not args.execute:
         print(json.dumps({"mode": "dry-run", "manifest": manifest}, indent=2, sort_keys=True))
         return 0
     api_key = args.api_key or os.environ.get("Q38_API_KEY")
+    hardware_preflight = None
+    if not args.skip_hardware_preflight:
+        hardware_preflight = _hardware_preflight(args.worker_ssh)
+        if not hardware_preflight.get("passed"):
+            result = {"manifest": manifest, "hardware_preflight": hardware_preflight, "status": "preflight-failed", "elapsed_seconds": 0, "errors": 0, "raw_token_zero_detections": 0, "raw_token_observable_responses": 0}
+            if args.output_dir:
+                write_artifact(args.output_dir, "native-256k-soak.json", result)
+            print(json.dumps(result, indent=2, sort_keys=True, default=str))
+            return 2
     clients = [OpenAIStreamClient(args.base_url, model=args.model, api_key=api_key, raw_token_probe=True) for _ in range(args.concurrency)]
     workloads = [
-        Workload(context_target=1024, fresh_tail_target=256, output_tokens=args.max_tokens, cycles=1, thinking=True, tools=True),
-        Workload(context_target=1024, fresh_tail_target=0, output_tokens=args.max_tokens, cycles=1, thinking=True, tools=False),
-        Workload(context_target=256, fresh_tail_target=64, output_tokens=args.max_tokens, cycles=1, thinking=False, tools=False),
+        Workload(
+            context_target=int(item["context_target"]),
+            fresh_tail_target=int(item["fresh_tail_target"]),
+            output_tokens=args.max_tokens,
+            cycles=1,
+            thinking=bool(item["thinking"]),
+            tools=bool(item["tools"]),
+        )
+        for item in SOAK_TRAFFIC
     ]
     canary = RawTokenCanary()
     started = time.monotonic()
@@ -100,6 +168,8 @@ def main() -> int:
             break
     result = {
         "manifest": manifest,
+        "hardware_preflight": hardware_preflight,
+        "token_count_exact": manifest["token_count_exact"],
         "started_at": started,
         "finished_at": time.time(),
         "elapsed_seconds": time.monotonic() - started,

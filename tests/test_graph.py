@@ -31,6 +31,14 @@ class GraphTests(unittest.TestCase):
         with self.assertRaises(GraphMetadataMismatch):
             store.publish(capture_bucket=2, live_batch_size=1, state_epoch=0, qsa_cu_seqlens=[0, 1, 2])
 
+    def test_invalid_publish_is_transactional(self):
+        store = GraphMetadataStore()
+        first = store.publish(capture_bucket=2, live_batch_size=1, state_epoch=1, request_slots=[0])
+        with self.assertRaises(GraphMetadataMismatch):
+            store.publish(capture_bucket=2, live_batch_size=3, state_epoch=2, request_slots=[0, 1, 2])
+        self.assertEqual(store.current(), first)
+        self.assertEqual(store.fallback_count(), 0)
+
     def test_epoch_mismatch_forces_fallback(self):
         store = GraphMetadataStore()
         metadata = store.publish(capture_bucket=2, live_batch_size=1, state_epoch=1)

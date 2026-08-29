@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from engine.q38_gb10.errors import StateError
 from engine.q38_gb10.runtime import EngineRuntime
+from runtime.launcher import endpoint_status
 
 
 class RuntimeAdapterTests(unittest.TestCase):
@@ -43,6 +45,33 @@ class RuntimeAdapterTests(unittest.TestCase):
         runtime.begin_request("r1", prefix="p", prefix_length=1)
         text = runtime.metrics.prometheus_text()
         self.assertIn("q38_engine_state_acquires_total 1", text)
+
+    def test_endpoint_status_does_not_call_models_ready_when_health_is_503(self):
+        class Response:
+            def __init__(self, status=200, body=b"{}"):
+                self.status = status
+                self._body = body
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return self._body
+
+        import urllib.error
+        import io
+        def fake_urlopen(request, timeout):
+            if request.full_url.endswith("/v1/models"):
+                return Response(200, b'{"data":[{"id":"qwen"}]}')
+            if request.full_url.endswith("/health"):
+                raise urllib.error.HTTPError(request.full_url, 503, "unhealthy", {}, io.BytesIO(b"detokenizer heartbeat"))
+            return Response(200, b"{}")
+
+        with patch("runtime.launcher.urllib.request.urlopen", side_effect=fake_urlopen):
+            result = endpoint_status(base_url="http://localhost:8888/v1")
+        self.assertTrue(result["api_reachable"])
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["health"]["http_status"], 503)
 
 
 if __name__ == "__main__":

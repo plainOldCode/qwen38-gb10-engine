@@ -30,6 +30,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
     parser.add_argument("--manifest", type=Path, default=Path(__file__).resolve().parents[1] / "vendor" / "manifest.json")
+    parser.add_argument(
+        "--require-engine-contract",
+        action="store_true",
+        help="also require the derived q38-engine contract labels (not present on the vendor base image)",
+    )
     args = parser.parse_args(argv)
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     image = inspect_image(args.image)
@@ -46,11 +51,19 @@ def main(argv: list[str] | None = None) -> int:
             ok = observed == expected_value
         if not ok:
             raise RuntimeError(f"label mismatch {key}: expected {expected_value!r}, observed {observed!r}")
+    engine_labels = manifest.get("required_engine_labels", {}) if args.require_engine_contract else {}
+    if not isinstance(engine_labels, dict):
+        raise RuntimeError("manifest required_engine_labels must be an object")
+    for key, expected_value in engine_labels.items():
+        observed = labels.get(key, "")
+        if observed != expected_value:
+            raise RuntimeError(f"engine label mismatch {key}: expected {expected_value!r}, observed {observed!r}")
     output = {
         "image": args.image,
         "image_id": image.get("Id"),
         "base_label": base_label,
         "labels": {key: labels.get(key) for key in manifest.get("required_runtime_labels", {})},
+        "engine_labels": {key: labels.get(key) for key in engine_labels},
         "status": "verified",
     }
     print(json.dumps(output, indent=2, sort_keys=True))

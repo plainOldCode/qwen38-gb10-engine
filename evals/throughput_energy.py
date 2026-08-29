@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import subprocess
 import time
@@ -70,8 +71,6 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
                 chunk = json.loads(data)
             except json.JSONDecodeError:
                 continue
-            if first is None:
-                first = time.monotonic()
             usage = chunk.get("usage")
             if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), int):
                 completion_tokens = int(usage["completion_tokens"])
@@ -81,6 +80,11 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
                 reasoning = delta.get("reasoning_content", "") or ""
                 output += len(content)
                 if content or reasoning:
+                    # Ignore role-only/empty SSE frames.  TTFT is the time to
+                    # the first generated text token, not merely to the first
+                    # transport event.
+                    if first is None:
+                        first = time.monotonic()
                     last_generated = time.monotonic()
     elapsed = time.monotonic() - started
     prompt_elapsed = first - started if first else None
@@ -98,25 +102,55 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
     }
 
 
-def _telemetry_sample() -> tuple[PowerSample | None, list[dict[str, Any]]]:
+NVIDIA_QUERY = (
+    "nvidia-smi --query-gpu=index,name,clocks.current.sm,clocks.applications.graphics,"
+    "power.draw,utilization.gpu,memory.used --format=csv"
+)
+
+
+def _capture_telemetry(command: list[str], *, node: str) -> tuple[list[dict[str, Any]], str | None]:
     try:
         result = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=index,name,clocks.current.sm,clocks.applications.graphics,power.draw,utilization.gpu,memory.used",
-                "--format=csv",
-            ],
+            command,
             check=False,
             capture_output=True,
             text=True,
             timeout=2,
         )
-        parsed = parse_nvidia_smi_csv(result.stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None, []
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return [], f"{type(exc).__name__}: {exc}"
+    if result.returncode != 0:
+        return [], result.stderr.strip() or f"nvidia-smi exited {result.returncode}"
+    parsed = parse_nvidia_smi_csv(result.stdout)
+    return [{"node": node, **sample.as_dict()} for sample in parsed], None
+
+
+def _telemetry_sample(worker_ssh: str | None = None) -> tuple[PowerSample | None, list[dict[str, Any]]]:
+    telemetry, _ = _capture_telemetry(shlex.split(NVIDIA_QUERY), node="head")
+    errors: list[dict[str, Any]] = []
+    if not telemetry:
+        errors.append({"node": "head", "error": "head nvidia-smi produced no samples"})
+    if worker_ssh:
+        worker_command = [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            worker_ssh,
+            "sh",
+            "-lc",
+            shlex.quote(NVIDIA_QUERY),
+        ]
+        worker_rows, worker_error = _capture_telemetry(worker_command, node="worker")
+        telemetry.extend(worker_rows)
+        if worker_error:
+            errors.append({"node": "worker", "error": worker_error})
+    if errors:
+        telemetry.extend(errors)
     timestamp = time.time()
-    values = [sample.power_w for sample in parsed if sample.power_w is not None]
-    return (PowerSample(timestamp, sum(values)) if values else None), [sample.as_dict() for sample in parsed]
+    values = [row.get("power_w") for row in telemetry if isinstance(row.get("power_w"), (int, float))]
+    return (PowerSample(timestamp, sum(values)) if values else None), telemetry
 
 
 def _metrics_url(base_url: str) -> str:
@@ -137,19 +171,66 @@ def _metrics_sample(base_url: str, api_key: str | None) -> tuple[dict[str, float
         return {}, f"{type(exc).__name__}: {exc}"
 
 
+def _hardware_preflight(worker_ssh: str | None) -> dict[str, Any]:
+    """Run paired read-only clock/MTU checks before a performance trial."""
+
+    root = Path(__file__).resolve().parents[1]
+    if not worker_ssh:
+        return {"passed": False, "error": "--worker-ssh is required for a two-node performance trial"}
+    reports: dict[str, Any] = {}
+    commands = {
+        "clock": [sys.executable, str(root / "scripts" / "clock_guard.py"), "--worker-ssh", worker_ssh],
+        "mtu": [
+            sys.executable,
+            str(root / "scripts" / "mtu_guard.py"),
+            "--worker-ssh",
+            worker_ssh,
+            "--head-interface",
+            os.environ.get("HEAD_CX7_IF", "enp1s0f0np0"),
+            "--worker-interface",
+            os.environ.get("WORKER_CX7_IF", "enp1s0f0np0"),
+        ],
+    }
+    for name, command in commands.items():
+        try:
+            completed = subprocess.run(command, check=False, capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            reports[name] = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
+            continue
+        try:
+            report = json.loads(completed.stdout) if completed.stdout else {}
+        except json.JSONDecodeError:
+            report = {"passed": False, "raw": completed.stdout[-2000:]}
+        report["returncode"] = completed.returncode
+        if completed.returncode != 0:
+            report["passed"] = False
+            report["stderr"] = completed.stderr[-1000:]
+        reports[name] = report
+    reports["passed"] = bool(reports) and all(
+        bool(value.get("passed")) for key, value in reports.items() if key in commands
+    )
+    return reports
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8888/v1")
     parser.add_argument("--model", default=os.environ.get("Q38_SERVED_MODEL_NAME", "Qwen3.8-Flash-Next-NVFP4"))
-    parser.add_argument("--concurrency", default="1,4,6")
+    parser.add_argument("--concurrency", default="1,2,4,6")
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--input-tokens", type=int, default=256)
     parser.add_argument("--output-tokens", type=int, default=128)
     parser.add_argument("--api-key", default=None)
+    parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH") or os.environ.get("Q38_WORKER_SSH"), help="SSH target for the second Spark GPU telemetry")
+    parser.add_argument("--skip-hardware-preflight", action="store_true", help="diagnostic only: skip paired clock/MTU checks")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     concurrencies = [int(value) for value in args.concurrency.split(",") if value]
+    if not concurrencies or any(value < 1 for value in concurrencies):
+        parser.error("--concurrency must contain positive integers")
+    if args.trials < 1 or args.input_tokens < 1 or args.output_tokens < 1:
+        parser.error("trials, input-tokens, and output-tokens must be positive")
     protocol = {
         "clock_mhz": 2000,
         "thinking": False,
@@ -160,6 +241,9 @@ def main() -> int:
         "trials": args.trials,
         "prompt_token_source": "Q38_TOKENIZER_PATH when available, otherwise tokenizer-independent estimate",
         "metrics_endpoint": _metrics_url(args.base_url),
+        "worker_ssh": args.worker_ssh,
+        "power_scope": "head+worker" if args.worker_ssh else "head-only",
+        "hardware_preflight_required": not args.skip_hardware_preflight,
     }
     if not args.execute:
         print(json.dumps({"mode": "dry-run", "protocol": protocol}, indent=2, sort_keys=True))
@@ -169,11 +253,21 @@ def main() -> int:
     metric_errors: list[str] = []
     gpu_telemetry: list[dict[str, Any]] = []
     api_key = args.api_key or os.environ.get("Q38_API_KEY")
+    hardware_preflight = None
+    if not args.skip_hardware_preflight:
+        hardware_preflight = _hardware_preflight(args.worker_ssh)
+        if not hardware_preflight.get("passed"):
+            result = {"protocol": protocol, "hardware_preflight": hardware_preflight, "trials": [], "summary": {}}
+            if args.output_dir:
+                write_artifact(args.output_dir, "throughput-energy.json", result)
+            else:
+                print(json.dumps(result, indent=2, sort_keys=True, default=str))
+            return 2
     for concurrency in concurrencies:
         for trial_number in range(args.trials):
             prompt = ("benchmark token=" + "x " * max(1, args.input_tokens // 2))[: args.input_tokens * 4]
             prompt_tokens_one, prompt_exact = _token_count(prompt)
-            power_before, telemetry_before = _telemetry_sample()
+            power_before, telemetry_before = _telemetry_sample(args.worker_ssh)
             metrics_before, metrics_error = _metrics_sample(args.base_url, api_key)
             if metrics_error:
                 metric_errors.append(metrics_error)
@@ -197,7 +291,7 @@ def main() -> int:
                             "error": f"{type(exc).__name__}: {exc}",
                         })
             elapsed = time.monotonic() - started
-            power_after, telemetry_after = _telemetry_sample()
+            power_after, telemetry_after = _telemetry_sample(args.worker_ssh)
             gpu_telemetry.append({
                 "concurrency": concurrency,
                 "trial": trial_number + 1,
@@ -271,6 +365,7 @@ def main() -> int:
             )
     result = {
         "protocol": protocol,
+        "hardware_preflight": hardware_preflight,
         "trials": [
             asdict(trial)
             | {

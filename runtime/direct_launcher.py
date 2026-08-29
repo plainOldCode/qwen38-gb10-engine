@@ -9,7 +9,9 @@ execution requires a verified snapshot already present on both nodes.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -33,6 +35,13 @@ RUNTIME_DIR = REPO_ROOT / ".runtime"
 DIRECT_STATE_FILE = RUNTIME_DIR / "direct.json"
 NCCL_SO_NAME = "libnccl.so.2.30.7"
 TORCH_NCCL_SO_PATH = "/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2"
+CACHE_MOUNTS = (
+    ("triton", "/root/.triton"),
+    ("flashinfer", "/root/.cache/flashinfer"),
+    ("tilelang", "/root/.cache/tilelang"),
+    ("cutlass", "/root/.cache/cutlass"),
+    ("torch_extensions", "/root/.cache/torch_extensions"),
+)
 
 
 @dataclass(frozen=True)
@@ -40,12 +49,12 @@ class DirectLaunchOptions:
     model_path: str = "/home/gx10-01/.cache/huggingface/hub/models--RadixArk--Qwen3.8-Flash-Next-NVFP4/snapshots/7b719225242aacd3dbd3f9407468c2ee9a9d2594"
     worker_model_path: str = ""
     worker_user: str = "gx10-02"
-    worker_ssh: str = "spark2"
-    head_cx7_ip: str = "10.0.22.1"
-    worker_cx7_ip: str = "10.0.22.2"
-    head_cx7_if: str = "enp1s0f1np1"
+    worker_ssh: str = "gx10-02@192.168.100.11"
+    head_cx7_ip: str = "192.168.100.10"
+    worker_cx7_ip: str = "192.168.100.11"
+    head_cx7_if: str = "enp1s0f0np0"
     worker_cx7_if: str = "enp1s0f0np0"
-    head_cx7_ib: str = "rocep1s0f1"
+    head_cx7_ib: str = "rocep1s0f0"
     worker_cx7_ib: str = "rocep1s0f0"
     port: int = 8888
     dist_port: int = 26400
@@ -68,7 +77,7 @@ class DirectLaunchOptions:
             "model_path": env.get("Q38_MODEL_PATH", self.model_path),
             "worker_model_path": env.get("Q38_WORKER_MODEL_PATH", self.worker_model_path),
             "worker_user": env.get("WORKER_USER", self.worker_user),
-            "worker_ssh": env.get("Q38_WORKER_SSH", self.worker_ssh),
+            "worker_ssh": env.get("Q38_WORKER_SSH", env.get("WORKER_SSH", self.worker_ssh)),
             "head_cx7_ip": env.get("HEAD_CX7_IP", self.head_cx7_ip),
             "worker_cx7_ip": env.get("WORKER_CX7_IP", self.worker_cx7_ip),
             "head_cx7_if": env.get("HEAD_CX7_IF", self.head_cx7_if),
@@ -144,6 +153,10 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
         "TRITON_CACHE_DIR": "/root/.triton",
+        "FLASHINFER_CACHE_DIR": "/root/.cache/flashinfer",
+        "TILELANG_CACHE_DIR": "/root/.cache/tilelang",
+        "CUTLASS_CACHE_DIR": "/root/.cache/cutlass",
+        "TORCH_EXTENSIONS_DIR": "/root/.cache/torch_extensions",
         # PyTorch ProcessGroupNCCL flight-recorder settings.  The pinned
         # runtime uses TORCH_FR_BUFFER_SIZE; keep the older spelling too so a
         # diagnostic image still records its ring buffer.
@@ -182,11 +195,17 @@ def _docker_command(
     ]
     if options.cpuset:
         command += ["--cpuset-cpus", options.cpuset]
+    command += ["-v", f"{model_path}:/model:ro"]
+    for source, destination in CACHE_MOUNTS:
+        command += ["-v", f"{Path(cache_dir) / source}:{destination}"]
     command += [
-        "-v", f"{model_path}:/model:ro",
-        "-v", f"{cache_dir}:/root/.triton",
+        # Pass the secret by environment name only.  The image entrypoint
+        # appends --api-key inside the container, so dry-run plans and the
+        # remote SSH command never contain the credential value.
+        "-e", "Q38_API_KEY",
         *sum((["-e", f"{key}={value}"] for key, value in environment.items()), []),
         profile.image,
+        "/opt/q38-engine/runtime/container-entrypoint.sh",
         "python3", "-m", "sglang.launch_server", *args,
     ]
     nccl_dir = options.head_nccl_dir if rank == 0 else options.worker_nccl_dir
@@ -241,6 +260,58 @@ def _run(command: tuple[str, ...], *, check: bool = True) -> subprocess.Complete
     return subprocess.run(command, check=check, text=True, capture_output=True)
 
 
+def _sha256_file(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _remote_runtime_parity(
+    *,
+    worker_ssh: str,
+    image: str,
+    worker_nccl: str,
+) -> tuple[bool, dict[str, str | None], str]:
+    """Read worker image/NCCL identities for a fail-closed launch preflight."""
+
+    script = (
+        f"docker image inspect {shlex.quote(image)} --format '{{{{.Id}}}}' && "
+        f"sha256sum {shlex.quote(worker_nccl)}"
+    )
+    completed = _run(
+        (
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            worker_ssh,
+            "sh",
+            "-lc",
+            shlex.quote(script),
+        ),
+        check=False,
+    )
+    lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    worker_image_id = next((line for line in lines if line.startswith("sha256:")), None)
+    worker_nccl_sha = None
+    for line in lines:
+        match = re.match(r"(?P<sha>[0-9a-f]{64})\s+", line)
+        if match:
+            worker_nccl_sha = match.group("sha")
+            break
+    identity = {"worker_image_id": worker_image_id, "worker_nccl_sha256": worker_nccl_sha}
+    detail = completed.stderr[-1000:] if completed.returncode else ""
+    return completed.returncode == 0 and worker_image_id is not None and worker_nccl_sha is not None, identity, detail
+
+
 def _remove_stale(name: str, *, remote: str | None = None) -> None:
     command = ("docker", "rm", "-f", name)
     if remote:
@@ -253,7 +324,7 @@ def _remove_stale(name: str, *, remote: str | None = None) -> None:
 def _remote_test(worker_ssh: str, expression: str) -> bool:
     command = (
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", worker_ssh,
-        "sh", "-lc", expression,
+        "sh", "-lc", shlex.quote(expression),
     )
     return _run(command, check=False).returncode == 0
 
@@ -316,6 +387,28 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
     image_check = _run(("docker", "image", "inspect", profile_image(plan)), check=False)
     if image_check.returncode != 0:
         raise EngineError(f"head image is not present: {profile_image(plan)} (build runtime/build.sh first)")
+    try:
+        head_image_id = json.loads(image_check.stdout)[0]["Id"]
+    except (json.JSONDecodeError, IndexError, KeyError, TypeError) as exc:
+        raise EngineError(f"head image inspect returned no immutable image ID: {profile_image(plan)}") from exc
+    provenance_check = _run(
+        (
+            sys.executable,
+            "-m",
+            "runtime.verify_vendor",
+            "--image",
+            profile_image(plan),
+            "--manifest",
+            str(REPO_ROOT / "vendor" / "manifest.json"),
+            "--require-engine-contract",
+        ),
+        check=False,
+    )
+    if provenance_check.returncode != 0:
+        raise EngineError(
+            f"image provenance verification failed for {profile_image(plan)}: "
+            f"{provenance_check.stderr[-1000:] or provenance_check.stdout[-1000:]}"
+        )
     if not _remote_test(options.worker_ssh, f"test -d {shlex.quote(options.worker_model_path)}"):
         raise EngineError(f"worker model path does not exist on {options.worker_ssh}: {options.worker_model_path}")
     if not _remote_test(options.worker_ssh, f"docker image inspect {shlex.quote(profile_image(plan))} >/dev/null 2>&1"):
@@ -331,6 +424,28 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
     ):
         raise EngineError(
             f"required worker NCCL runtime is missing: {options.worker_nccl_dir}/{NCCL_SO_NAME}"
+        )
+    head_nccl_sha = _sha256_file(nccl_path)
+    parity_ok, worker_identity, parity_error = _remote_runtime_parity(
+        worker_ssh=options.worker_ssh,
+        image=profile_image(plan),
+        worker_nccl=options.worker_nccl_dir + "/" + NCCL_SO_NAME,
+    )
+    if not parity_ok:
+        raise EngineError(
+            "paired image/NCCL identity preflight failed; "
+            f"head_image={head_image_id} worker_image={worker_identity.get('worker_image_id')}; "
+            f"head_nccl={head_nccl_sha} worker_nccl={worker_identity.get('worker_nccl_sha256')} "
+            f"{parity_error}"
+        )
+    if worker_identity["worker_image_id"] != head_image_id:
+        raise EngineError(
+            f"worker image ID differs from head: {head_image_id} != {worker_identity['worker_image_id']}"
+        )
+    if not head_nccl_sha or head_nccl_sha != worker_identity["worker_nccl_sha256"]:
+        raise EngineError(
+            "worker NCCL runtime differs from head: "
+            f"{head_nccl_sha} != {worker_identity['worker_nccl_sha256']}"
         )
     if not options.skip_clock_preflight:
         guard = REPO_ROOT / "scripts" / "clock_guard.py"
@@ -360,7 +475,13 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
                 "CX7 MTU 9000 preflight failed; inspect scripts/mtu_guard.py output "
                 f"before launching (details: {mtu.stdout[-1000:]} {mtu.stderr[-500:]})"
             )
-    Path(options.head_cache_dir).mkdir(parents=True, exist_ok=True)
+    for source, _destination in CACHE_MOUNTS:
+        Path(options.head_cache_dir, source).mkdir(parents=True, exist_ok=True)
+    if not _remote_test(
+        options.worker_ssh,
+        "mkdir -p " + " ".join(shlex.quote(str(Path(options.worker_cache_dir, source))) for source, _ in CACHE_MOUNTS),
+    ):
+        raise EngineError(f"worker cache directories cannot be created on {options.worker_ssh}: {options.worker_cache_dir}")
     _remove_stale(options.worker_container, remote=options.worker_ssh)
     _remove_stale(options.head_container)
     worker = _run(plan.worker_ssh_command, check=False)
@@ -372,7 +493,19 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
         _remove_stale(options.worker_container, remote=options.worker_ssh)
         raise EngineError(f"head launch failed: {head.stderr[-1000:]}")
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    _write_direct_state({"profile": plan.profile, "options": plan.options, "started_at": time.time()})
+    _write_direct_state(
+        {
+            "profile": plan.profile,
+            "options": plan.options,
+            "started_at": time.time(),
+            "paired_identity": {
+                "head_image_id": head_image_id,
+                "worker_image_id": worker_identity["worker_image_id"],
+                "head_nccl_sha256": head_nccl_sha,
+                "worker_nccl_sha256": worker_identity["worker_nccl_sha256"],
+            },
+        }
+    )
     return plan
 
 

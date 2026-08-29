@@ -271,7 +271,16 @@ def endpoint_status(*, base_url: str, api_key: str | None = None, timeout: float
             data = json.loads(body) if body else {}
             load = _load_status(base_url=base_url, api_key=api_key, timeout=timeout)
             metrics = _metrics_status(base_url=base_url, api_key=api_key, timeout=timeout)
-            return {"ready": True, "http_status": response.status, "models": data.get("data", []), "load": load, "metrics": metrics}
+            health = _health_status(base_url=base_url, api_key=api_key, timeout=timeout)
+            return {
+                "ready": bool(health.get("healthy")),
+                "api_reachable": True,
+                "http_status": response.status,
+                "models": data.get("data", []),
+                "load": load,
+                "metrics": metrics,
+                "health": health,
+            }
     except urllib.error.HTTPError as exc:
         return {"ready": False, "http_status": exc.code, "error": str(exc)}
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
@@ -321,6 +330,25 @@ def _metrics_status(*, base_url: str, api_key: str | None, timeout: float) -> di
         return {"available": False, "error": str(exc)}
 
 
+def _health_status(*, base_url: str, api_key: str | None, timeout: float) -> dict[str, Any]:
+    """Probe the runtime health endpoint, including non-2xx heartbeat failures."""
+
+    normalized = base_url.rstrip("/")
+    root = normalized[:-3] if normalized.endswith("/v1") else normalized
+    request = urllib.request.Request(root + "/health", method="GET")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read().decode("utf-8", errors="replace")[:1000]
+            return {"available": True, "healthy": 200 <= response.status < 300, "http_status": response.status, "body": body}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1000]
+        return {"available": True, "healthy": False, "http_status": exc.code, "error": detail or str(exc)}
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return {"available": False, "healthy": False, "error": str(exc)}
+
+
 def infer_generation_state(log_file: Path | str | None = None) -> str:
     """Infer pause/continue from an operator log without equating idle with paused."""
 
@@ -347,6 +375,8 @@ def status(*, base_url: str = "http://127.0.0.1:8888/v1", api_key: str | None = 
     payload["generation_state"] = infer_generation_state(log_file)
     if payload["api"].get("ready"):
         payload["serving_state"] = "paused" if payload["generation_state"] == "paused" else "ready"
+    elif payload["api"].get("api_reachable"):
+        payload["serving_state"] = "degraded"
     elif payload["process_alive"]:
         payload["serving_state"] = "starting-or-paused"
     else:

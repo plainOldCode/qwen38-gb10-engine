@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shlex
+import subprocess
 import time
 from dataclasses import dataclass
 from dataclasses import field
@@ -61,6 +64,65 @@ def snapshot(roots: Iterable[CacheRoot]) -> CacheSnapshot:
                 continue
         files[root.name] = count
         sizes[root.name] = total
+    return CacheSnapshot(time.time(), files, sizes, entries, signatures)
+
+
+def snapshot_remote(worker_ssh: str, roots: Iterable[CacheRoot], *, timeout: float = 30.0) -> CacheSnapshot:
+    """Snapshot cache roots on a worker over read-only SSH.
+
+    The worker need not have this repository installed.  A small standard
+    library Python probe returns file counts, sizes, and mtime signatures so
+    the same postcondition logic can compare both ranks.
+    """
+
+    root_values = [{"name": root.name, "path": str(root.path)} for root in roots]
+    probe = (
+        "import json, os, sys; "
+        "roots=json.loads(sys.argv[1]); out={}; "
+        "\nfor root in roots:\n"
+        " name=root['name']; base=root['path']; files=0; total=0; entries={}; signatures={};\n"
+        " if os.path.isdir(base):\n"
+        "  for current, _, names in os.walk(base):\n"
+        "   for filename in names:\n"
+        "    path=os.path.join(current, filename)\n"
+        "    try:\n"
+        "     stat=os.stat(path); rel=os.path.relpath(path, base).replace(os.sep, '/'); key=f'{name}/{rel}'; files+=1; total+=stat.st_size; entries[key]=stat.st_size; signatures[key]=f'{stat.st_size}:{stat.st_mtime_ns}'\n"
+        "    except OSError: pass\n"
+        " out[name]={'files':files,'bytes':total,'entries':entries,'signatures':signatures}\n"
+        "print(json.dumps(out, sort_keys=True))"
+    )
+    command = [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        worker_ssh,
+        "sh",
+        "-lc",
+        shlex.quote(shlex.join(["python3", "-c", probe, json.dumps(root_values)])),
+    ]
+    try:
+        completed = subprocess.run(command, check=False, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"remote cache snapshot failed: {exc}") from exc
+    if completed.returncode != 0:
+        raise RuntimeError(f"remote cache snapshot failed: {completed.stderr[-1000:]}")
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"remote cache snapshot returned invalid JSON: {completed.stdout[-1000:]}") from exc
+    files: dict[str, int] = {}
+    sizes: dict[str, int] = {}
+    entries: dict[str, int] = {}
+    signatures: dict[str, str] = {}
+    for root in root_values:
+        name = root["name"]
+        value = payload.get(name, {}) if isinstance(payload, dict) else {}
+        files[name] = int(value.get("files", 0))
+        sizes[name] = int(value.get("bytes", 0))
+        entries.update({str(key): int(raw) for key, raw in (value.get("entries", {}) or {}).items()})
+        signatures.update({str(key): str(raw) for key, raw in (value.get("signatures", {}) or {}).items()})
     return CacheSnapshot(time.time(), files, sizes, entries, signatures)
 
 

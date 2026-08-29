@@ -7,7 +7,7 @@ build. `launcher.py` wraps the tested two-node recipe for A5/A6; the
 selected with `q38-engine serve --direct`.
 
 The derived image is local to the head after a build. Run
-`WORKER_SSH=spark2 ./runtime/sync_image.sh` before a two-node launch unless the
+`WORKER_SSH=gx10-02@192.168.100.11 ./runtime/sync_image.sh` before a two-node launch unless the
 same tag is already present on the worker.
 
 For the two Sparks used by this project, copy the repository's
@@ -15,7 +15,9 @@ For the two Sparks used by this project, copy the repository's
 direct launcher. The example contains only topology and filesystem settings;
 credentials remain process environment variables.
 
-The direct path assumes the model snapshot and compiler caches already exist
+The direct path verifies the derived image against `vendor/manifest.json`,
+checks that the worker has the same image ID and NCCL SHA-256, and assumes the
+model snapshot and compiler caches already exist
 on both nodes. Download/rsync is kept separate so a benchmark cannot silently
 change its weights or cache provenance. It mounts the pinned host
 `libnccl.so.2.30.7` both as `LD_PRELOAD` and over PyTorch's NCCL library path,
@@ -25,7 +27,10 @@ NCCL flight recorder (`TORCH_FR_BUFFER_SIZE=2000`, timeout dump and monitoring
 enabled) and persists the dump stem in the mounted Triton cache. Archive both
 `comm_lib_trace_rank_*` files before another dump or restart.
 
-`runtime/q38_plugin.py` is the explicit downstream callback surface. The
+`container-entrypoint.sh` imports `Q38_API_KEY` by environment name and adds
+the native `--api-key` flag inside the container, so credentials do not appear
+in generated dry-run plans or remote SSH command lines. `runtime/q38_plugin.py`
+is the explicit downstream callback surface. The
 SGLang overlay calls it at request ownership, NEXTN draft/verify, graph
 metadata, cache/timing/GPU telemetry, and pre-detokenization token boundaries;
 it does not monkey-patch private classes at import time.

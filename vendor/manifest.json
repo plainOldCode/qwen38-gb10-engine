@@ -33,6 +33,13 @@
     "ai.radixark.overlay.commits": "3ea3a37a1,12070370f",
     "ai.radixark.overlay.prs": "Qiaolin-Yu/sglang-qwen-next#38"
   },
+  "required_engine_labels": {
+    "ai.q38.engine.profile_contract": "native-262144-fp8-first",
+    "ai.q38.engine.model_snapshot": "7b719225242aacd3dbd3f9407468c2ee9a9d2594",
+    "ai.q38.engine.target_kv": "fp8_e4m3",
+    "ai.q38.engine.clock_mhz": "2000",
+    "ai.q38.engine.nccl_runtime": "2.30.7"
+  },
   "source_files": {
     "status": "record-at-build",
     "description": "The derived image is the immutable vendor input. A build records its complete source diff and untracked files under the run artifact; no vendor source is silently copied into this repository."

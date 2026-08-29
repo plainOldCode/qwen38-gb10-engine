@@ -68,7 +68,9 @@ def _node_report(
     if worker_ssh:
         command: list[str] = [
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", worker_ssh,
-            "sh", "-lc", " ".join(("sha256sum", shlex.quote(f"{nccl_dir}/libnccl.so.2.30.7"), "2>/dev/null || true")),
+            "sh", "-lc", shlex.quote(
+                " ".join(("sha256sum", shlex.quote(f"{nccl_dir}/libnccl.so.2.30.7"), "2>/dev/null || true"))
+            ),
         ]
         rc, out, err = _run(command)
         container_reports: dict[str, Any] = {}
@@ -77,7 +79,7 @@ def _node_report(
                 "docker exec " + shlex.quote(container) + " sh -lc " + shlex.quote(CONTAINER_REPORT)
             )
             crc, cout, cerr = _run([
-                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", worker_ssh, "sh", "-lc", remote,
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", worker_ssh, "sh", "-lc", shlex.quote(remote),
             ])
             container_reports[container] = {"returncode": crc, **parse_container_report(cout), "stderr": cerr[-1000:]}
     else:
@@ -106,7 +108,7 @@ def _node_report(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH"))
+    parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH") or os.environ.get("Q38_WORKER_SSH"))
     parser.add_argument("--head-nccl-dir", default=os.environ.get("NCCL_HOST_DIR", str(Path.home() / "nccl-2.30.7")))
     worker_user = os.environ.get("WORKER_USER", "gx10-02")
     parser.add_argument("--worker-nccl-dir", default=os.environ.get("WORKER_NCCL_HOST_DIR", f"/home/{worker_user}/nccl-2.30.7"))

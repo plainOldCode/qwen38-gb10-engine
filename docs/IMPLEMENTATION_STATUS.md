@@ -14,18 +14,26 @@ automation slice described by M0–M5:
 * `GraphMetadataStore` enforces capture-bucket/version/state-epoch checks;
 * `RawTokenCanary` observes token IDs before detokenization and artifacts are
   redacted and atomically written;
-* `evals/bang_loop_repro.py` provides a synthetic C1→C2→C1 external workload;
+* `evals/bang_loop_repro.py` provides a synthetic C1→C2→C1 external workload,
+  retains exact-token-count provenance when a local tokenizer is available,
+  and the release gate rejects estimate-only BANG evidence;
 * `runtime/q38_plugin.py` exposes explicit scheduler callbacks for state,
   NEXTN verify, graph metadata, cache/timing/GPU telemetry, and raw IDs;
 * `evals/lifecycle_matrix.py`, `stream_smoke.py`, and `tool_call_smoke.py`
   cover the API/lifecycle/tool contracts without mutating a server by default;
-* `throughput_energy.py` records C1/C4/C6 raw rows, provider metric deltas,
-  medians, TTFT/ITL, and tokens/J;
+* `throughput_energy.py` records C1/C2/C4/C6 raw rows, provider metric deltas,
+  medians, TTFT/ITL, paired head+worker GPU-rail samples, and tokens/J; paired
+  read-only clock/MTU preflight is required unless a diagnostic override is
+  recorded;
+* compiler-cache warmup inventories Triton, FlashInfer, TileLang, CUTLASS, and
+  Python-extension roots on both ranks, while runtime status distinguishes an
+  API-reachable but unhealthy server from a ready server;
 * `scripts/clock_guard.py`, `mtu_guard.py`, `nccl_report.py`, and
-  `collect_artifacts.py`
-  provide read-only paired-node evidence with redaction;
+  `collect_artifacts.py` provide read-only paired-node evidence with
+  redaction, strict source/runtime parity, and preserved failure artifacts;
 * `q38-engine serve --profile ... --direct` builds all A0–A6 two-node argv
-  variants, preflights model/image/NCCL/clock state, and the compatibility
+  variants, preflights model/image/NCCL/paired image identity/clock/MTU state,
+  keeps API keys out of generated SSH/Docker argv, and the compatibility
   wrapper refuses legacy mappings that cannot express their isolation.
 
 The optimized vendor-kernel/reference parity, 100-cycle live evidence,

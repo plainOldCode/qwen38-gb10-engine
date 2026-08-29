@@ -24,14 +24,14 @@ fail-closed patching and audit discipline proven in the local DeepSeek recipe.
 PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a5-production-fp8 --dry-run
 PYTHONPATH=. python3 -m engine.q38_gb10.cli audit --image qwen38-gb10-engine:local
 PYTHONPATH=. python3 -m engine.q38_gb10.cli repro bang-001 --cycles 1
-PYTHONPATH=. python3 evals/throughput_energy.py --concurrency 1,4,6
+PYTHONPATH=. python3 evals/throughput_energy.py --concurrency 1,2,4,6 --worker-ssh gx10-02@192.168.100.11
 python3 evals/stream_smoke.py
 python3 evals/tool_call_smoke.py
 python3 evals/soak.py
 python3 evals/release_gate.py
-python3 scripts/clock_guard.py --worker-ssh spark2
-python3 scripts/mtu_guard.py --worker-ssh spark2
-python3 scripts/nccl_report.py --worker-ssh spark2
+python3 scripts/clock_guard.py --worker-ssh gx10-02@192.168.100.11
+python3 scripts/mtu_guard.py --worker-ssh gx10-02@192.168.100.11
+python3 scripts/nccl_report.py --worker-ssh gx10-02@192.168.100.11
 ```
 
 `serve --dry-run` is safe and prints the normalized, redacted launch plan.
@@ -44,12 +44,18 @@ compatibility wrapper still refuses A0–A4 because the legacy recipe's
 unconditional NEXTN/radix settings cannot be relabelled as an oracle. A5 is
 the tested mapping and requires the pinned model snapshot and both-node
 weights. Set `Q38_API_KEY` only in the environment; it is never persisted in
-launcher state or artifacts.
+launcher state or artifacts. The direct container entrypoint converts that
+environment value to SGLang's `--api-key` flag inside each container without
+putting the secret in generated Docker/SSH argv.
 
 The harness is intentionally external to SGLang. It does not flush caches or
 restart a server, and it stops at the first provider-exposed raw token ID 0.
 When the API does not expose token IDs, the artifact records that limitation
 instead of treating detokenized `!` text as proof of a raw-token event.
+
+Performance execution requires the paired clock/MTU preflight and sums GPU
+rail power from both nodes; pass `--skip-hardware-preflight` only for a
+documented diagnostic experiment.
 
 ## License
 

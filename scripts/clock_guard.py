@@ -56,7 +56,7 @@ def main() -> int:
     if args.worker_ssh:
         worker_query = [
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", args.worker_ssh,
-            "sh", "-lc", QUERY,
+            "sh", "-lc", shlex.quote(QUERY),
         ]
         document["worker"] = _node_report(worker_query, args.expected, enforce_applications=args.check_applications_clock)
     else:

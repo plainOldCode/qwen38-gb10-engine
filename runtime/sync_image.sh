@@ -2,7 +2,7 @@
 set -euo pipefail
 
 IMAGE="${IMAGE:-qwen38-gb10-engine:local}"
-WORKER_SSH="${WORKER_SSH:-spark2}"
+WORKER_SSH="${WORKER_SSH:-${Q38_WORKER_SSH:-gx10-02@192.168.100.11}}"
 TAR_PATH="$(mktemp -p /tmp q38-engine-image.XXXXXX.tar)"
 cleanup() { rm -f "${TAR_PATH}"; }
 trap cleanup EXIT

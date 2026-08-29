@@ -27,7 +27,7 @@ def main() -> int:
     parser.add_argument("--worker-log", type=Path)
     parser.add_argument("--source-root", type=Path)
     parser.add_argument("--worker-source-root", type=Path)
-    parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH"))
+    parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH") or os.environ.get("Q38_WORKER_SSH"))
     parser.add_argument("--capture-provenance", action="store_true")
     parser.add_argument("--strict", action="store_true", help="fail when required telemetry/provenance commands fail")
     parser.add_argument("--image", default=os.environ.get("Q38_IMAGE", "qwen38-gb10-engine:local"))
@@ -60,22 +60,41 @@ def main() -> int:
         if args.capture_provenance:
             with tempfile.NamedTemporaryFile(prefix="q38-provenance-", suffix=".json", delete=False) as temporary:
                 provenance_path = Path(temporary.name)
+            with tempfile.NamedTemporaryFile(prefix="q38-source-diff-", suffix=".patch", delete=False) as temporary:
+                diff_path = Path(temporary.name)
             provenance_command = [
                 "python3", str(repo_root / "vendor" / "capture_manifest.py"),
                 "--source-root", str(args.source_root.resolve()),
                 "--image", args.image,
                 "--output", str(provenance_path),
+                "--diff-output", str(diff_path),
             ]
+            if args.strict:
+                provenance_command.append("--strict")
             if args.worker_source_root:
                 provenance_command += ["--worker-source-root", str(args.worker_source_root.resolve())]
+            if args.worker_ssh:
+                provenance_command += ["--worker-ssh", args.worker_ssh]
+            if os.environ.get("NCCL_HOST_DIR"):
+                provenance_command += ["--head-nccl", os.environ["NCCL_HOST_DIR"]]
+            if os.environ.get("WORKER_NCCL_HOST_DIR"):
+                provenance_command += ["--worker-nccl", os.environ["WORKER_NCCL_HOST_DIR"] + "/libnccl.so.2.30.7"]
             rc, out, err = run_command(provenance_command, timeout=180)
             bundle.add_command("vendor-provenance", provenance_command, returncode=rc, stdout=out, stderr=err)
             if rc != 0:
                 command_failures.append("vendor-provenance")
-            if rc == 0:
+            # Keep the diagnostic document even when strict parity rejects the
+            # run; the mismatch details are part of the evidence bundle.
+            if provenance_path.is_file():
                 bundle.add_file(provenance_path, name="provenance.json", role="provenance")
+            if diff_path.is_file():
+                bundle.add_file(diff_path, name="source-diff.patch", role="provenance")
             try:
                 provenance_path.unlink()
+            except FileNotFoundError:
+                pass
+            try:
+                diff_path.unlink()
             except FileNotFoundError:
                 pass
     for name, command in {

@@ -18,10 +18,13 @@ The other gates are intentionally separate:
 * `lifecycle_matrix.py` lists and exercises disconnect, abort/retract, cache
   recovery, compaction, and page/tracking-boundary cases. Destructive controls
   require `--allow-destructive`.
-* `throughput_energy.py` records raw C1/C4/C6 trials, provider metric deltas,
-  medians, TTFT/ITL, and GPU-rail tokens/J at the fixed 2000 MHz cap.
+* `throughput_energy.py` records raw C1/C2/C4/C6 trials, paired clock/MTU
+  preflight, provider metric deltas, medians, TTFT/ITL, and summed two-node
+  GPU-rail tokens/J at the fixed 2000 MHz cap. Use
+  `--skip-hardware-preflight` only for a documented diagnostic run.
 * `soak.py --execute` runs the mixed thinking/tool/non-thinking traffic profile
-  (eight hours by default) and stops at the first raw-token canary event.
+  across native-256K, 190K, 120K, 32K, and 1K contexts (eight hours by
+  default) and stops at the first raw-token canary event.
 * `release_gate.py` evaluates saved BANG/lifecycle/soak and throughput reports
   against the M6/M7 thresholds without contacting or mutating a server; missing
   evidence fails closed.

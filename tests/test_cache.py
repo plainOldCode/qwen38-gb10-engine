@@ -34,6 +34,10 @@ class CacheTests(unittest.TestCase):
             changed_result = postcondition(after, after_change, allow_new_entries=False)
             self.assertIn("triton/kernel.ptx", changed_result["changed_entries"])
 
+    def test_remote_snapshot_symbol_is_available(self):
+        from engine.q38_gb10.cache import snapshot_remote
+        self.assertTrue(callable(snapshot_remote))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import unittest
+import shlex
+from unittest.mock import patch
 
 from engine.q38_gb10.profiles import load_profile
 from runtime.direct_launcher import DirectLaunchOptions, build_direct_plan, status_direct
@@ -19,9 +21,14 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertIn("--cuda-graph-backend-decode=disabled", head)
         self.assertIn("/models/qwen:/model:ro", head)
         self.assertTrue(any(value.startswith("/") and value.endswith(":/root/.triton") for value in head))
+        self.assertTrue(any("/flashinfer:/root/.cache/flashinfer" in value for value in head))
+        self.assertTrue(any("/tilelang:/root/.cache/tilelang" in value for value in head))
+        self.assertTrue(any("/cutlass:/root/.cache/cutlass" in value for value in head))
         self.assertTrue(any("/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2:ro" in value for value in head))
         self.assertIn("TORCH_FR_BUFFER_SIZE=2000", head)
         self.assertIn("TORCH_NCCL_DUMP_ON_TIMEOUT=1", head)
+        self.assertIn("Q38_API_KEY", head)
+        self.assertIn("/opt/q38-engine/runtime/container-entrypoint.sh", head)
         self.assertIn("--node-rank", head)
 
     def test_a3_command_has_graph_and_nextn(self):
@@ -49,6 +56,23 @@ class DirectLauncherTests(unittest.TestCase):
             DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen", skip_mtu_preflight=True),
         )
         self.assertTrue(plan.options["skip_mtu_preflight"])
+
+    def test_worker_command_quotes_the_complete_remote_shell_script(self):
+        plan = build_direct_plan(
+            load_profile("a0-oracle"),
+            DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+        )
+        rendered = shlex.join(plan.worker_ssh_command)
+        self.assertIn("sh -lc 'docker run", rendered)
+
+    def test_api_key_is_not_embedded_in_generated_argv(self):
+        with patch.dict("os.environ", {"Q38_API_KEY": "do-not-leak"}, clear=False):
+            plan = build_direct_plan(
+                load_profile("a0-oracle"),
+                DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+            )
+        self.assertNotIn("do-not-leak", " ".join(plan.head_command))
+        self.assertIn("Q38_API_KEY", plan.head_command)
 
 
 if __name__ == "__main__":

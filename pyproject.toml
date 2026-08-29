@@ -18,4 +18,4 @@ q38-engine = "engine.q38_gb10.cli:main"
 include = ["engine*", "runtime*", "patches*", "kernels*", "evals*", "vendor*", "profiles*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.json", "*.md"]
+"*" = ["*.json", "*.md", "*.sh"]

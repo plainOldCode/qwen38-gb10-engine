@@ -71,7 +71,7 @@ class Workload:
         # The fresh member extends the exact cached prefix with a unique tail;
         # this models the observed >=99% prefix hit while still changing the
         # decode batch's prompt length.
-        if fresh:
+        if fresh and self.fresh_tail_target > 0:
             tail_record = "component=fresh; status=staggered; owner=bang-001; version=2026-08-29\n"
             tail_chars = max(1024, self.fresh_tail_target * 4)
             body = cached_body + (tail_record * ((tail_chars // len(tail_record)) + 1))[:tail_chars]

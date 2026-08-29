@@ -125,11 +125,14 @@ class GraphMetadataStore:
         sentinel: int = -1,
     ) -> GraphMetadata:
         with self._lock:
-            self._version += 1
+            # Build and validate the complete payload before publishing it.
+            # A malformed update must not consume a version number or leave a
+            # caller observing a partially advanced epoch.
+            next_version = self._version + 1
             metadata = GraphMetadata(
                 capture_bucket=capture_bucket,
                 live_batch_size=live_batch_size,
-                metadata_version=self._version,
+                metadata_version=next_version,
                 state_epoch=state_epoch,
                 request_slots=self._pad(request_slots, capture_bucket, sentinel),
                 qsa_cu_seqlens=self._pad_boundaries(qsa_cu_seqlens, capture_bucket, sentinel),
@@ -140,6 +143,7 @@ class GraphMetadataStore:
                 target_commit_lengths=self._pad(target_commit_lengths, capture_bucket, sentinel),
                 sentinel=sentinel,
             ).validate()
+            self._version = next_version
             self._metadata = metadata
             return metadata
 

@@ -13,6 +13,7 @@ from engine.q38_gb10.metrics import (
     prometheus_delta,
     summarize_trials,
 )
+from evals.throughput_energy import _telemetry_sample
 
 
 class MetricsTests(unittest.TestCase):
@@ -66,6 +67,12 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(prometheus_delta({"x": 10, "reset": 10}, {"x": 13, "reset": 2}), {"reset": 2, "x": 3})
         self.assertEqual(find_metric({"sglang:cache_hit_tokens_total": 4}, "cache", "hit"), 4)
         self.assertIsNone(find_metric({}, "cache"))
+
+    def test_throughput_telemetry_helper_is_importable_without_worker(self):
+        # The helper must remain a safe no-op on CI hosts without nvidia-smi.
+        power, rows = _telemetry_sample(None)
+        self.assertTrue(power is None or power.watts >= 0)
+        self.assertIsInstance(rows, list)
 
 
 if __name__ == "__main__":

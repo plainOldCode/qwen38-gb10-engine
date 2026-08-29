@@ -17,6 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+import urllib.error
 import urllib.request
 
 if __package__ in {None, ""}:
@@ -41,6 +42,49 @@ CASE_ACTIONS: dict[str, dict[str, Any]] = {
     "tracking-boundary": {"controls": [], "description": "prefix length crosses Mamba tracking interval"},
     "page-boundary": {"controls": [], "description": "prefix length crosses page-size 64 boundary"},
 }
+
+
+def _controls_succeeded(results: list[dict[str, Any]]) -> bool:
+    """Require every lifecycle control to return a successful HTTP status."""
+
+    return bool(results) and all(
+        isinstance(item, dict) and isinstance(item.get("http_status"), int) and 200 <= item["http_status"] < 300
+        for item in results
+    )
+
+
+def _health_probe(base_url: str, api_key: str | None) -> dict[str, Any]:
+    """Confirm the server is healthy after closing a streaming connection."""
+
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root[:-3]
+    request = urllib.request.Request(root + "/health", method="GET")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return {"available": True, "healthy": 200 <= response.status < 300, "http_status": response.status}
+    except urllib.error.HTTPError as exc:
+        return {"available": True, "healthy": False, "http_status": exc.code}
+    except (OSError, urllib.error.URLError, TimeoutError) as exc:
+        return {"available": False, "healthy": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _classify_raw_tokens(request_id: str, responses: list[dict[str, Any]]) -> tuple[str, bool, bool]:
+    """Classify raw IDs consistently across all non-stream lifecycle probes."""
+
+    token_ids = [
+        int(token)
+        for response in responses
+        for token in response.get("token_ids", ())
+        if isinstance(token, int)
+    ]
+    observable = bool(token_ids)
+    observation = RawTokenCanary().observe(request_id, token_ids)
+    if observation.corrupted:
+        return "token-zero", observable, True
+    return ("pass" if observable else "unobservable"), observable, False
 
 
 def manifest(*, base_url: str, model: str, cycles: int) -> dict[str, Any]:
@@ -99,11 +143,12 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
     messages = workload.messages(cycle=0)
     if name == "disconnect":
         result["probe"] = _stream_disconnect(base_url, model, messages, api_key)
+        result["health"] = _health_probe(base_url, api_key)
         # Streaming responses intentionally do not expose SGLang raw token
         # IDs.  This case gates transport disconnect/lifecycle cleanup; the
         # non-stream companion cases gate the raw-token canary.
         result.update({
-            "status": "pass",
+            "status": "pass" if result["health"].get("healthy") else "fail",
             "raw_token_ids_observable": False,
             "correctness_scope": "stream-lifecycle-only",
         })
@@ -113,12 +158,20 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
         with ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(client.complete, messages, thinking=True, tools=True, max_tokens=256)
             time.sleep(0.2)
-            result.setdefault("control_results", []).append(post_control(base_url, "abort-all", api_key=api_key))
+            try:
+                result.setdefault("control_results", []).append(post_control(base_url, "abort-all", api_key=api_key))
+            except Exception as exc:
+                result["control_error"] = f"{type(exc).__name__}: {exc}"
             try:
                 result["probe"] = future.result(timeout=120)
             except Exception as exc:  # the expected outcome is an aborted HTTP stream
                 result["probe_error"] = type(exc).__name__
-        result.update({"status": "pass", "raw_token_ids_observable": False})
+        aborted = result.get("probe_error") not in {None, "TimeoutError"}
+        result.update({
+            "status": "pass" if not result.get("control_error") and aborted and _controls_succeeded(result.get("control_results", [])) else "fail",
+            "raw_token_ids_observable": False,
+            "abort_observed": aborted,
+        })
         return result
     if name in {"retract", "cache-eviction"}:
         # These controls are meaningful only while a request owns a scheduler
@@ -129,19 +182,22 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
             future = executor.submit(client.complete, messages, thinking=True, tools=True, max_tokens=256)
             time.sleep(0.2)
             for control in case["controls"]:
-                if control.startswith("pause"):
-                    mode = control.split("(", 1)[1].rstrip(")")
-                    result.setdefault("control_results", []).append(
-                        post_control(base_url, "pause", api_key=api_key, payload={"mode": mode})
-                    )
-                else:
-                    result.setdefault("control_results", []).append(post_control(base_url, control, api_key=api_key))
+                try:
+                    if control.startswith("pause"):
+                        mode = control.split("(", 1)[1].rstrip(")")
+                        result.setdefault("control_results", []).append(
+                            post_control(base_url, "pause", api_key=api_key, payload={"mode": mode})
+                        )
+                    else:
+                        result.setdefault("control_results", []).append(post_control(base_url, control, api_key=api_key))
+                except Exception as exc:
+                    result.setdefault("control_errors", []).append(f"{type(exc).__name__}: {exc}")
             try:
                 result["probe"] = future.result(timeout=120)
-                result["status"] = "pass"
             except Exception as exc:
                 result["probe_error"] = type(exc).__name__
-                result["status"] = "fail"
+            probe_completed = "probe" in result or result.get("probe_error") not in {None, "TimeoutError"}
+            result["status"] = "pass" if not result.get("control_errors") and probe_completed and _controls_succeeded(result.get("control_results", [])) else "fail"
         result["raw_token_ids_observable"] = False
         return result
     if name == "c4-to-c1":
@@ -150,17 +206,20 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
             futures = [executor.submit(client.complete, messages, thinking=True, tools=True, max_tokens=16) for _ in range(4)]
             result["probe"] = [future.result() for future in futures]
         result["c1_after"] = client.complete(messages, thinking=True, tools=True, max_tokens=16)
-        observable = any(bool(item.get("token_ids")) for item in result["probe"])
-        result.update({"status": "pass" if observable else "unobservable", "raw_token_ids_observable": observable})
+        status, observable, token_zero = _classify_raw_tokens(
+            f"lifecycle:{name}", [*result["probe"], result["c1_after"]]
+        )
+        result.update({"status": status, "raw_token_ids_observable": observable, "raw_token_zero": token_zero})
         return result
     if name == "immediate-retry":
         client = OpenAIStreamClient(base_url, model=model, api_key=api_key, raw_token_probe=True)
         first = client.complete(messages, thinking=True, tools=True, max_tokens=16)
         second = client.complete(messages, thinking=True, tools=True, max_tokens=16)
-        observable = bool(first.get("token_ids") or second.get("token_ids"))
+        status, observable, token_zero = _classify_raw_tokens(f"lifecycle:{name}", [first, second])
         result.update({
-            "status": "pass" if observable else "unobservable",
+            "status": status,
             "raw_token_ids_observable": observable,
+            "raw_token_zero": token_zero,
             "probe": [first, second],
         })
         return result

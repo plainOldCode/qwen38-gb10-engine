@@ -153,7 +153,16 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "profiles": resolved,
         "image": image,
     }
-    vendor_command = [sys.executable, "-m", "runtime.verify_vendor", "--image", image, "--manifest", str(MANIFEST)]
+    vendor_command = [
+        sys.executable,
+        "-m",
+        "runtime.verify_vendor",
+        "--image",
+        image,
+        "--manifest",
+        str(MANIFEST),
+        "--require-engine-contract",
+    ]
     vendor_result = subprocess.run(vendor_command, cwd=REPO_ROOT, text=True, capture_output=True)
     payload["vendor_check"] = {
         "returncode": vendor_result.returncode,

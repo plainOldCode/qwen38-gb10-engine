@@ -26,25 +26,33 @@ PYTHONPATH=. python3 -m engine.q38_gb10.cli status --base-url http://127.0.0.1:8
 PYTHONPATH=. python3 -m engine.q38_gb10.cli stop
 
 # fixed-protocol throughput/energy dry-run, then explicit --execute when ready
-PYTHONPATH=. python3 evals/throughput_energy.py --concurrency 1,4,6
+PYTHONPATH=. python3 evals/throughput_energy.py --concurrency 1,2,4,6 --worker-ssh gx10-02@192.168.100.11
 
 # read-only two-node hardware/runtime evidence before an A/B run
-python3 scripts/clock_guard.py --worker-ssh spark2
-python3 scripts/mtu_guard.py --worker-ssh spark2 --head-interface enp1s0f0np0 --worker-interface enp1s0f0np0
-python3 scripts/nccl_report.py --worker-ssh spark2
+python3 scripts/clock_guard.py --worker-ssh gx10-02@192.168.100.11
+python3 scripts/mtu_guard.py --worker-ssh gx10-02@192.168.100.11 --head-interface enp1s0f0np0 --worker-interface enp1s0f0np0
+python3 scripts/nccl_report.py --worker-ssh gx10-02@192.168.100.11
 
 # collect redacted logs, source/image provenance and telemetry
+# --strict also fails if a requested worker source/runtime parity check is not proven
 python3 scripts/collect_artifacts.py --profile a5-production-fp8 \
   --source-root /home/gx10-01/Qwen3.8-Flash-Next-Dual-DGX-Sparks \
-  --worker-ssh spark2 --capture-provenance --strict --output-dir artifacts/raw
+  --worker-ssh gx10-02@192.168.100.11 --capture-provenance --strict --output-dir artifacts/raw
 
 # eight-hour mixed-traffic correctness soak (explicitly opt in)
-python3 evals/soak.py --execute --output-dir artifacts/raw/soak
+python3 evals/soak.py --execute --worker-ssh gx10-02@192.168.100.11 \
+  --output-dir artifacts/raw/soak
+
+# two-rank compiler-cache warmup/postcondition
+python3 scripts/warmup.py --execute --worker-ssh gx10-02@192.168.100.11 \
+  --worker-cache-base /home/gx10-02/qwen38-gb10-engine/.cache/q38-engine \
+  --required-cache-roots triton
 ```
 
 The wrapper passes the API key only to the child process; it is redacted from
-state and evidence. The standalone `--direct` path expresses A0–A6 and runs a
-read-only CX7 MTU-9000 and 2000 MHz clock preflight; `--skip-clock-preflight`
+state and evidence. The standalone `--direct` path expresses A0–A6, verifies
+the pinned image labels, and runs a read-only CX7 MTU-9000 and 2000 MHz clock
+preflight; `--skip-clock-preflight`
 and `--skip-mtu-preflight` are reserved for a
 documented diagnostic experiment. It also pins the paired-rank PyTorch NCCL
 flight recorder (`TORCH_FR_BUFFER_SIZE=2000`, timeout dump/monitoring, and

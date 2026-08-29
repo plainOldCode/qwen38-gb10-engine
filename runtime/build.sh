@@ -8,4 +8,5 @@ IMAGE_TAG="${IMAGE_TAG:-qwen38-gb10-engine:local}"
 
 cd "${REPO_ROOT}"
 python3 runtime/verify_vendor.py --image "${BASE_IMAGE}"
-exec docker build --pull=false --build-arg "BASE_IMAGE=${BASE_IMAGE}" --tag "${IMAGE_TAG}" --file runtime/Dockerfile .
+docker build --pull=false --build-arg "BASE_IMAGE=${BASE_IMAGE}" --tag "${IMAGE_TAG}" --file runtime/Dockerfile .
+exec python3 runtime/verify_vendor.py --image "${IMAGE_TAG}" --require-engine-contract
