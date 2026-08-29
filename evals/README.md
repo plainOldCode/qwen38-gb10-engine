@@ -27,6 +27,10 @@ The other gates are intentionally separate:
   across native-256K, 190K, 120K, 32K, and 1K contexts plus the 40K→45K→50K
   cache-growth sequence (eight hours by default) and stops at the first
   raw-token canary event.
+* `qsa_parity.py --execute` runs the optimized SM121 Triton/TileLang QSA
+  prefill/decode/verify fixtures against the torch oracle. Run it inside the
+  runtime image with the serving process stopped; unavailable vendor kernels
+  are reported as unavailable rather than counted as a pass.
 * `release_gate.py` evaluates saved BANG/lifecycle/soak, stream/tool, warmup,
   provenance, and throughput reports against the M6/M7 thresholds without
   contacting or mutating a server; missing evidence and non-finite numeric

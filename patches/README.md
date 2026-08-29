@@ -1,10 +1,12 @@
 # Patch queue
 
-`manifest.json` is the ordered contract for the vendor image. The initial
-queue is intentionally assertion-only: it verifies the exact SM121 QSA route,
-the packed varlen candidate, and the SGLang control surface already present in
-the pinned Mia/SGLang overlay. This makes a changed vendor image fail at build
-time instead of silently falling back to an unsafe kernel.
+`manifest.json` is the ordered contract for the vendor image. It verifies the
+exact SM121 QSA route, the packed varlen candidate, and the SGLang control
+surface already present in the pinned Mia/SGLang overlay. The runtime queue
+also applies the source-integrated raw-token boundary and request lifecycle
+abort/retract drain, each with immutable input and post-write digests. This
+makes a changed vendor image fail at build time instead of silently falling
+back to an unsafe kernel or stale state owner.
 
 For a source edit, add an ordered entry with an immutable input digest and use
 `apply_text_replacement()` from an explicit fixture or patch script. The
