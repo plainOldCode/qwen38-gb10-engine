@@ -62,6 +62,22 @@
       "reason": "Connect prefill and speculative decode outputs to the explicit pre-parser Q38 raw-token guard and lifecycle adapter.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
       "rollback": "Use the previous immutable image; never edit a serving container."
+    },
+    {
+      "id": "004-q38-runtime-lifecycle",
+      "kind": "replace",
+      "target": "python/sglang/srt/managers/scheduler.py",
+      "expected_sha256": "2460566f213235a5dc4c4be4dd1b684f65859239205eab7193f4b92dd5002e60",
+      "post_sha256": "0d6b23b2a459bed802eaf27a26148da5cacec16baa080e1871f2153b32591d4b",
+      "anchors": [
+        "def abort_request(self, recv_req: AbortReq)",
+        "Abort running request",
+        "retract_reqs = [r for r in self.running_batch.reqs if not r.finished()]"
+      ],
+      "marker": "q38-engine:runtime-lifecycle-abort",
+      "reason": "Drain Q38 request state on operator abort and pause/retract before SGLang reuses the request or state slot.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "rollback": "Use the previous immutable image; never edit a serving container."
     }
   ]
 }

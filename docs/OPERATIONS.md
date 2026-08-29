@@ -52,6 +52,11 @@ python3 scripts/warmup.py --execute --worker-ssh gx10-02@192.168.100.11 \
   --worker-cache-base /home/gx10-02/qwen38-gb10-engine/.cache/q38-engine \
   --required-cache-roots triton
 
+# optimized SM121 QSA parity (run in the runtime image with the server stopped)
+docker exec -e PYTHONPATH=/opt/q38-engine q38-engine-head \
+  python3 /opt/q38-engine/evals/qsa_parity.py --execute \
+  --output-dir /tmp/q38-evidence/qsa-parity
+
 # release gate (all listed reports are required for M6/M7)
 python3 evals/release_gate.py --bang artifacts/raw/bang-001-summary.json \
   --lifecycle artifacts/raw/bang-001-lifecycle.json \

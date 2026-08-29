@@ -23,6 +23,7 @@ from patches.queue import apply_text_replacements, load_specs
 
 
 TARGET = "python/sglang/srt/managers/scheduler_components/batch_result_processor.py"
+SCHEDULER_TARGET = "python/sglang/srt/managers/scheduler.py"
 
 
 REPLACEMENTS: tuple[tuple[str, str], ...] = (
@@ -168,22 +169,73 @@ if TYPE_CHECKING:
 )
 
 
+SCHEDULER_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        """from sglang.srt.managers.scheduler_components.weight_updater import (
+    SchedulerWeightUpdaterManager,
+)
+from sglang.srt.managers.scheduler_input_blocker import SchedulerInputBlocker
+""",
+        """from sglang.srt.managers.scheduler_components.weight_updater import (
+    SchedulerWeightUpdaterManager,
+)
+# q38-engine:runtime-lifecycle-abort
+from runtime.sglang_adapter import abort_request as q38_abort_request
+from sglang.srt.managers.scheduler_input_blocker import SchedulerInputBlocker
+""",
+    ),
+    (
+        """                logger.debug(f\"Abort running request. {req.rid=}\")
+                req.to_finish = FINISH_ABORT()
+""",
+        """                logger.debug(f\"Abort running request. {req.rid=}\")
+                q38_abort_request(req, reason=\"operator-abort\")
+                req.to_finish = FINISH_ABORT()
+""",
+    ),
+    (
+        """        self.last_batch = None
+        self.cur_batch_for_debug = None
+
+        if retract_reqs:
+""",
+        """        # Retraction reboots from prefill; invalidate the owned Q38 lineage
+        # before the request can be placed back in the waiting queue.
+        for req in retract_reqs:
+            if not req.finished():
+                q38_abort_request(req, reason=\"retract\")
+
+        self.last_batch = None
+        self.cur_batch_for_debug = None
+
+        if retract_reqs:
+""",
+    ),
+)
+
+
 def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
     specs = {spec.patch_id: spec for spec in load_specs(manifest)}
-    patch_id = "003-q38-raw-token-boundary"
-    try:
-        spec = specs[patch_id]
-    except KeyError as exc:
-        raise PatchError(f"runtime patch is missing from manifest: {patch_id}") from exc
-    if spec.target != TARGET:
-        raise PatchError(f"runtime patch {patch_id} targets {spec.target}, expected {TARGET}")
-    return [
-        apply_text_replacements(
-            spec,
-            source_root,
-            replacements=REPLACEMENTS,
+    patch_plan = (
+        ("003-q38-raw-token-boundary", TARGET, REPLACEMENTS),
+        ("004-q38-runtime-lifecycle", SCHEDULER_TARGET, SCHEDULER_REPLACEMENTS),
+    )
+    results: list[dict[str, object]] = []
+    for patch_id, target, replacements in patch_plan:
+        try:
+            spec = specs[patch_id]
+        except KeyError as exc:
+            raise PatchError(f"runtime patch is missing from manifest: {patch_id}") from exc
+        if spec.target != target:
+            raise PatchError(f"runtime patch {patch_id} targets {spec.target}, expected {target}")
+        results.append(
+            apply_text_replacements(
+                spec,
+                source_root,
+                replacements=replacements,
+            )
         )
-    ]
+    return results
 
 
 def main() -> int:

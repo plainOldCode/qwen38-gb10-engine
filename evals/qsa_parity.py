@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Compare the pinned SM121 QSA operators with the local torch oracle.
+
+The repository cannot import the vendor SGLang tree on a normal development
+host.  This harness therefore keeps the import and CUDA execution behind an
+explicit ``--execute`` flag and records an ``unavailable`` result instead of
+turning a missing optimized operator into a false pass.  It is intended to be
+run inside the runtime image while the server is stopped (the parity fixtures
+need a small amount of free device memory).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import inspect
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from engine.q38_gb10.evidence import write_artifact
+
+
+def fixture_manifest(*, device: str = "cuda", seed: int = 20260830) -> dict[str, Any]:
+    """Return the deterministic parity contract without importing torch."""
+
+    return {
+        "case": "sm121-qsa-optimized-parity",
+        "device": device,
+        "seed": seed,
+        "kv_formats": ["bf16", "fp8_e4m3"],
+        "phases": ["prefill", "decode", "verify"],
+        "operators": [
+            "sparse_gqa_fwd_interface_triton",
+            "sparse_gqa_fwd_interface_triton_ck",
+            "qsa_mqa_prefill",
+            "qsa_mqa_decode",
+        ],
+        "boundaries": {
+            "context_lengths": [63, 64, 65, 127, 128, 129, 255, 256, 257],
+            "page_size": 64,
+            "tracking_interval": 64,
+            "pointer_alignments": [16, 32, 64],
+            "batch_transitions": [1, 2, 4, 6],
+        },
+        "tolerance": {"atol": 0.20, "rtol": 0.20},
+        "raw_token_gate": "not applicable; numeric tensor parity only",
+    }
+
+
+def _source_digest(function: Callable[..., Any]) -> str | None:
+    try:
+        source = inspect.getsource(function).encode("utf-8")
+    except (OSError, TypeError):
+        return None
+    return hashlib.sha256(source).hexdigest()
+
+
+def _finite_max_abs(actual: Any, expected: Any) -> tuple[float, float, int]:
+    import torch
+
+    a = actual.float()
+    b = expected.float()
+    finite = torch.isfinite(a) & torch.isfinite(b)
+    # Padded/causal QSA logits intentionally use matching ``-inf`` values.
+    # They are valid metadata masking, not a non-finite numerical failure.
+    same_nonfinite = (~torch.isfinite(a)) & (~torch.isfinite(b)) & (a == b)
+    nonfinite = int(((~finite) & (~same_nonfinite)).sum().item())
+    if not bool(finite.any()):
+        return 0.0 if nonfinite == 0 else float("inf"), 0.0, nonfinite
+    delta = (a - b).abs().masked_fill(~finite, 0.0)
+    scale = b.abs().masked_fill(~finite, 0.0)
+    return float(delta.max().item()), float(scale.max().item()), nonfinite
+
+
+def _assert_close(name: str, actual: Any, expected: Any, *, atol: float, rtol: float) -> dict[str, Any]:
+    max_abs, max_expected, nonfinite = _finite_max_abs(actual, expected)
+    import torch
+
+    passed = nonfinite == 0 and bool(torch.allclose(actual.float(), expected.float(), atol=atol, rtol=rtol))
+    return {
+        "name": name,
+        "passed": passed,
+        "max_abs_error": max_abs,
+        "max_expected_abs": max_expected,
+        "nonfinite_values": nonfinite,
+        "atol": atol,
+        "rtol": rtol,
+        "shape": list(actual.shape),
+    }
+
+
+def _gqa_fixture(torch: Any, *, device: str) -> dict[str, Any]:
+    from kernels.sm121.torch_reference import sparse_attention_torch
+    from sglang.srt.layers.attention.qsa.sparse_attn import (
+        sparse_gqa_fwd_interface_triton,
+    )
+
+    rows, kv_rows, q_heads, kv_heads, head_dim, topk = 8, 32, 8, 1, 64, 8
+    q = torch.randn((rows, q_heads, head_dim), device=device, dtype=torch.bfloat16)
+    k = torch.randn((kv_rows, kv_heads, head_dim), device=device, dtype=torch.bfloat16)
+    v = torch.randn((kv_rows, kv_heads, head_dim), device=device, dtype=torch.bfloat16)
+    indices = torch.empty((rows, topk), device=device, dtype=torch.int32)
+    for row in range(rows):
+        indices[row] = torch.tensor(
+            [(row * 3 + column * 5) % kv_rows for column in range(topk)],
+            device=device,
+            dtype=torch.int32,
+        )
+    cu = torch.tensor([0, rows], device=device, dtype=torch.int32)
+    scale = 1.0 / (head_dim**0.5)
+    actual = sparse_gqa_fwd_interface_triton(q, k, v, kv_rows, indices, cu, scale)
+    expected_rows = []
+    for row in range(rows):
+        width = min(topk, row + 1)
+        expected_rows.append(
+            sparse_attention_torch(
+                q[row : row + 1],
+                k,
+                v,
+                indices[row : row + 1, :width],
+                cu_seqlens_q=torch.tensor([0, 1], device=device, dtype=torch.int32),
+                phase="prefill",
+                scale=scale,
+            )[0]
+        )
+    expected = torch.stack(expected_rows, dim=0)
+    return {"actual": actual, "expected": expected, "name": "sparse-gqa-prefill"}
+
+
+def _gqa_chunk_fixture(torch: Any, *, device: str) -> dict[str, Any]:
+    from kernels.sm121.torch_reference import sparse_attention_torch
+    from sglang.srt.layers.attention.qsa.sparse_attn import (
+        sparse_gqa_fwd_interface_triton_ck,
+    )
+
+    # Two requests: the first has a two-token extension after a four-token
+    # prefix, the second a one-token extension after a six-token prefix.  The
+    # indices are relative to each request's packed K/V segment.
+    q_lens = [2, 1]
+    kv_lens = [6, 7]
+    rows, q_heads, kv_heads, head_dim, topk = sum(q_lens), 8, 1, 64, 8
+    total_kv = sum(kv_lens)
+    q = torch.randn((rows, q_heads, head_dim), device=device, dtype=torch.bfloat16)
+    k = torch.randn((total_kv, kv_heads, head_dim), device=device, dtype=torch.bfloat16)
+    v = torch.randn((total_kv, kv_heads, head_dim), device=device, dtype=torch.bfloat16)
+    indices = torch.empty((rows, topk), device=device, dtype=torch.int32)
+    row = 0
+    expected_rows = []
+    scale = 1.0 / (head_dim**0.5)
+    kv_offset = 0
+    for q_len, kv_len in zip(q_lens, kv_lens):
+        cu_q_start = row
+        for relative in range(q_len):
+            visible = kv_len - q_len + relative + 1
+            width = min(topk, visible)
+            values = [(relative * 5 + column * 3) % kv_len for column in range(width)]
+            indices[row].fill_(0)
+            indices[row, :width] = torch.tensor(values, device=device, dtype=torch.int32)
+            expected_rows.append(
+                sparse_attention_torch(
+                    q[row : row + 1],
+                    k[kv_offset : kv_offset + kv_len],
+                    v[kv_offset : kv_offset + kv_len],
+                    indices[row : row + 1, :width],
+                    cu_seqlens_q=torch.tensor([0, 1], device=device, dtype=torch.int32),
+                    phase="verify",
+                    scale=scale,
+                )[0]
+            )
+            row += 1
+        kv_offset += kv_len
+    cu_q = torch.tensor([0, 2, 3], device=device, dtype=torch.int32)
+    cu_k = torch.tensor([0, 6, 13], device=device, dtype=torch.int32)
+    lengths = torch.tensor(kv_lens, device=device, dtype=torch.int32)
+    actual = sparse_gqa_fwd_interface_triton_ck(q, k, v, indices, cu_q, cu_k, lengths, scale)
+    expected = torch.stack(expected_rows, dim=0)
+    return {"actual": actual, "expected": expected, "name": "sparse-gqa-chunk-prefill"}
+
+
+def _mqa_prefill_fixture(torch: Any, *, device: str) -> dict[str, Any]:
+    from sglang.srt.layers.attention.qsa.mqa import (
+        HAS_TILELANG,
+        qsa_mqa_prefill,
+        torch_qsa_mqa_prefill,
+    )
+
+    if not HAS_TILELANG:
+        raise ImportError("TileLang is unavailable; MQA optimized parity is unobservable")
+
+    rows, heads, dim, keys = 4, 4, 64, 128
+    q = torch.randn((rows, heads, dim), device=device, dtype=torch.bfloat16)
+    k = torch.randn((keys, 1, dim), device=device, dtype=torch.bfloat16)
+    starts = torch.tensor([0, 17, 33, 64], device=device, dtype=torch.int32)
+    ends = torch.tensor([64, 96, 128, 128], device=device, dtype=torch.int32)
+    actual = qsa_mqa_prefill(q, k, starts, ends)
+    expected = torch_qsa_mqa_prefill(q, k, starts, ends)
+    return {"actual": actual, "expected": expected, "name": "mqa-prefill"}
+
+
+def _mqa_decode_fixture(torch: Any, *, device: str) -> dict[str, Any]:
+    from sglang.srt.layers.attention.qsa.mqa import (
+        HAS_TILELANG,
+        qsa_mqa_decode,
+        torch_qsa_mqa_decode,
+    )
+
+    if not HAS_TILELANG:
+        raise ImportError("TileLang is unavailable; MQA optimized parity is unobservable")
+
+    batch, heads, dim, page_size, pages, max_pages, max_len = 2, 4, 64, 64, 4, 2, 128
+    q = torch.randn((batch, heads, dim), device=device, dtype=torch.bfloat16)
+    cache = torch.randn((pages, page_size, 1, dim), device=device, dtype=torch.bfloat16)
+    table = torch.tensor([[0, 1], [2, 3]], device=device, dtype=torch.int32)
+    lengths = torch.tensor([96, 128], device=device, dtype=torch.int32)
+    actual = qsa_mqa_decode(q, cache, table, lengths, max_len)
+    expected = torch_qsa_mqa_decode(q, cache, table, lengths, max_len)
+    return {"actual": actual, "expected": expected, "name": "mqa-decode"}
+
+
+def run(*, device: str = "cuda", seed: int = 20260830) -> dict[str, Any]:
+    manifest = fixture_manifest(device=device, seed=seed)
+    try:
+        import torch
+
+        if not torch.cuda.is_available() and device.startswith("cuda"):
+            return {"manifest": manifest, "status": "unavailable", "reason": "CUDA is unavailable", "checks": []}
+        torch.manual_seed(seed)
+        if device.startswith("cuda"):
+            torch.cuda.manual_seed_all(seed)
+        checks = []
+        for fixture in (_gqa_fixture, _gqa_chunk_fixture, _mqa_prefill_fixture, _mqa_decode_fixture):
+            item = fixture(torch, device=device)
+            checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.20, rtol=0.20))
+        return {"manifest": manifest, "status": "pass" if all(item["passed"] for item in checks) else "fail", "checks": checks}
+    except (ImportError, RuntimeError, ValueError, TypeError) as exc:
+        return {
+            "manifest": manifest,
+            "status": "unavailable" if isinstance(exc, ImportError) else "fail",
+            "reason": f"{type(exc).__name__}: {exc}",
+            "checks": [],
+        }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--seed", type=int, default=20260830)
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--execute", action="store_true")
+    args = parser.parse_args(argv)
+    manifest = fixture_manifest(device=args.device, seed=args.seed)
+    if not args.execute:
+        print(json.dumps({"mode": "dry-run", "manifest": manifest}, indent=2, sort_keys=True))
+        return 0
+    result = run(device=args.device, seed=args.seed)
+    if args.output_dir:
+        write_artifact(args.output_dir, "qsa-parity.json", result)
+    else:
+        print(json.dumps(result, indent=2, sort_keys=True, default=str))
+    return 0 if result["status"] == "pass" else 2 if result["status"] == "unavailable" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

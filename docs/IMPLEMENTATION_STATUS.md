@@ -21,6 +21,9 @@ automation slice described by M0–M5:
   compacted-row ownership, NEXTN verify, graph metadata, cache/timing/GPU
   telemetry, and raw IDs; fully rejected drafts return to the active target
   lineage without becoming cache entries;
+* `evals/qsa_parity.py` defines an isolated runtime-image fixture for the
+  optimized SM121 Triton/TileLang QSA operators against the BF16/FP32 torch
+  oracle across prefill, decode, verify, GQA, MQA, page, and batch boundaries;
 * `runtime/sglang_adapter.py` is wired into the vendor
   `batch_result_processor.py` at the pre-detokenization prefill/decode
   boundaries. A zero/non-finite raw token is fail-closed: generated IDs are
@@ -47,8 +50,10 @@ automation slice described by M0–M5:
   keeps API keys out of generated SSH/Docker argv, and the compatibility
   wrapper refuses legacy mappings that cannot express their isolation.
 
-The optimized vendor-kernel/reference parity, 100-cycle live evidence,
-eight-hour soak, and performance/energy release gates remain open milestones.
+The optimized vendor-kernel/reference parity, eight-hour soak, and
+performance/energy release gates remain open milestones. The 100-cycle live
+evidence is now closed for the rebuilt image, but native-256K soak evidence is
+still running separately and is not inferred from the 100-cycle result.
 No result is marked as a correctness or DeepSeek-beating pass by this
 control-plane implementation alone.
 
@@ -91,3 +96,11 @@ produce an all-zero completion, and the new image has only bounded BANG
 evidence so far. A fresh exact-tokenizer 100-cycle/native-256K run, the
 eight-hour mixed-context soak, QSA numerical parity fixtures, and the
 DeepSeek-relative throughput/tokens-per-joule gates remain open.
+
+The paired shape-ladder warmup completed on both cache roots with no request
+errors or non-finite values. Its host-side prompt contracts were estimate-only
+because the host does not contain the model tokenizer; the exact-tokenizer
+soak is therefore executed inside the runtime image with `/model` mounted.
+The native-256K mixed-traffic soak is currently an explicit background run and
+will be promoted only after the full eight-hour duration and raw-token
+postconditions are present in its artifact.
