@@ -7,6 +7,54 @@ from dataclasses import dataclass
 from typing import Iterable, Sequence
 
 
+SUPPORTED_KV_FORMATS = frozenset({"bf16", "fp32", "fp8_e4m3", "nvfp4"})
+
+
+def validate_qsa_layout(
+    *,
+    context_length: int,
+    page_size: int = 64,
+    tracking_interval: int = 64,
+    pointer_alignment_bytes: int = 16,
+    kv_format: str = "fp8_e4m3",
+    capture_bucket: int | None = None,
+    live_batch_size: int | None = None,
+) -> dict[str, int | str | bool]:
+    """Validate layout dimensions shared by eager and graph QSA paths.
+
+    This is a dependency-free contract check, not an approximation of the
+    optimized Triton kernel.  Keeping page/tracking/alignment decisions here
+    makes those boundaries explicit in the BF16/FP32 oracle fixtures.
+    """
+
+    if context_length < 1:
+        raise ValueError("context_length must be positive")
+    if page_size < 1 or tracking_interval < 1:
+        raise ValueError("page_size and tracking_interval must be positive")
+    if pointer_alignment_bytes < 1 or pointer_alignment_bytes % 16:
+        raise ValueError("pointer_alignment_bytes must be a positive multiple of 16")
+    if kv_format not in SUPPORTED_KV_FORMATS:
+        raise ValueError(f"unsupported QSA KV format: {kv_format}")
+    if capture_bucket is not None:
+        if capture_bucket < 1:
+            raise ValueError("capture_bucket must be positive")
+        if live_batch_size is not None and not 0 <= live_batch_size <= capture_bucket:
+            raise ValueError("live_batch_size must fit capture_bucket")
+    elif live_batch_size is not None and live_batch_size < 0:
+        raise ValueError("live_batch_size must not be negative")
+    return {
+        "context_length": int(context_length),
+        "page_size": int(page_size),
+        "tracking_interval": int(tracking_interval),
+        "pointer_alignment_bytes": int(pointer_alignment_bytes),
+        "kv_format": kv_format,
+        "at_page_boundary": context_length % page_size == 0,
+        "at_tracking_boundary": context_length % tracking_interval == 0,
+        "capture_bucket": int(capture_bucket) if capture_bucket is not None else 0,
+        "live_batch_size": int(live_batch_size) if live_batch_size is not None else 0,
+    }
+
+
 @dataclass(frozen=True)
 class QSAFixture:
     """Small phase fixture shared by prefill/decode/NEXTN verification tests."""
@@ -17,6 +65,13 @@ class QSAFixture:
     kv_rows: int
     selected_k: int
     cu_seqlens: tuple[int, ...]
+    context_length: int = 1
+    capture_bucket: int | None = None
+    live_batch_size: int | None = None
+    page_size: int = 64
+    tracking_interval: int = 64
+    pointer_alignment_bytes: int = 16
+    kv_format: str = "fp8_e4m3"
 
     def validate(self) -> "QSAFixture":
         if self.phase not in {"prefill", "decode", "verify"}:
@@ -29,6 +84,15 @@ class QSAFixture:
             raise ValueError("fixture cu_seqlens must cover all query rows")
         if any(left > right for left, right in zip(self.cu_seqlens, self.cu_seqlens[1:])):
             raise ValueError("fixture cu_seqlens must be monotonic")
+        validate_qsa_layout(
+            context_length=self.context_length,
+            page_size=self.page_size,
+            tracking_interval=self.tracking_interval,
+            pointer_alignment_bytes=self.pointer_alignment_bytes,
+            kv_format=self.kv_format,
+            capture_bucket=self.capture_bucket,
+            live_batch_size=self.live_batch_size,
+        )
         return self
 
 
@@ -82,8 +146,16 @@ def sparse_attention_reference(
     selected_indices: Sequence[Sequence[int]],
     *,
     scale: float = 1.0,
+    kv_format: str = "fp32",
+    pointer_alignment_bytes: int = 16,
 ) -> list[list[float]]:
     """Compute a tiny single-head sparse attention reference in Python."""
+
+    validate_qsa_layout(
+        context_length=max(1, len(key)),
+        kv_format=kv_format,
+        pointer_alignment_bytes=pointer_alignment_bytes,
+    )
 
     if len(key) != len(value):
         raise ValueError("key/value row count differs")

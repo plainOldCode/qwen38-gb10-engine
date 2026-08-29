@@ -20,6 +20,24 @@ def _read(path: Path) -> dict[str, Any]:
     value = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(value, dict) and isinstance(value.get("payload"), dict):
         value = value["payload"]
+    # ``collect_artifacts.py`` stores provenance as a file inside a bundle.
+    # Accept that reviewed bundle directly instead of silently treating it as
+    # a report with no runtime-equality fields.
+    if isinstance(value, dict) and "runtime_equality" not in value and isinstance(value.get("files"), list):
+        for entry in value["files"]:
+            if not isinstance(entry, dict):
+                continue
+            relative = entry.get("path")
+            if not isinstance(relative, str) or not relative.endswith("provenance.json"):
+                continue
+            candidate = path.parent / relative
+            if candidate.is_file():
+                nested = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(nested, dict) and isinstance(nested.get("payload"), dict):
+                    nested = nested["payload"]
+                if isinstance(nested, dict):
+                    value = nested
+                break
     if not isinstance(value, dict):
         raise ValueError(f"report must contain a JSON object: {path}")
     return value
@@ -30,6 +48,10 @@ def main() -> int:
     parser.add_argument("--bang", type=Path)
     parser.add_argument("--lifecycle", type=Path)
     parser.add_argument("--soak", type=Path)
+    parser.add_argument("--stream", type=Path)
+    parser.add_argument("--tool", type=Path)
+    parser.add_argument("--warmup", type=Path)
+    parser.add_argument("--provenance", type=Path)
     parser.add_argument("--throughput", type=Path)
     parser.add_argument("--required-cycles", type=int, default=100)
     parser.add_argument("--required-soak-seconds", type=int, default=8 * 60 * 60)
@@ -39,6 +61,10 @@ def main() -> int:
         bang=_read(args.bang) if args.bang else None,
         lifecycle=_read(args.lifecycle) if args.lifecycle else None,
         soak=_read(args.soak) if args.soak else None,
+        stream=_read(args.stream) if args.stream else None,
+        tool=_read(args.tool) if args.tool else None,
+        warmup=_read(args.warmup) if args.warmup else None,
+        provenance=_read(args.provenance) if args.provenance else None,
         required_cycles=args.required_cycles,
         required_soak_seconds=args.required_soak_seconds,
     )

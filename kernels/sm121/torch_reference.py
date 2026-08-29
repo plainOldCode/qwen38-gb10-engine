@@ -40,6 +40,8 @@ def sparse_attention_torch(
     scale: float = 1.0,
     causal: bool = False,
     phase: str = "decode",
+    kv_format: str = "fp32",
+    pointer_alignment_bytes: int = 16,
 ) -> Any:
     """Reference sparse GQA attention.
 
@@ -51,6 +53,11 @@ def sparse_attention_torch(
     """
 
     import torch
+
+    if kv_format not in {"bf16", "fp32", "fp8_e4m3", "nvfp4"}:
+        raise ValueError(f"unsupported QSA KV format: {kv_format}")
+    if pointer_alignment_bytes < 1 or pointer_alignment_bytes % 16:
+        raise ValueError("pointer_alignment_bytes must be a positive multiple of 16")
 
     if phase not in {"prefill", "decode", "verify"}:
         raise ValueError("phase must be prefill, decode, or verify")

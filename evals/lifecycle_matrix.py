@@ -24,10 +24,15 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from engine.q38_gb10.canary import RawTokenCanary
-from engine.q38_gb10.evidence import write_artifact
+from engine.q38_gb10.evidence import nonfinite_paths, write_artifact
 from runtime.control import post_control
 
-from evals.bang_loop_repro import LIFECYCLE_VARIANTS, OpenAIStreamClient, Workload
+from evals.bang_loop_repro import (
+    LIFECYCLE_VARIANTS,
+    OpenAIStreamClient,
+    Workload,
+    _response_token_count_exact,
+)
 
 
 CASE_ACTIONS: dict[str, dict[str, Any]] = {
@@ -78,13 +83,35 @@ def _classify_raw_tokens(request_id: str, responses: list[dict[str, Any]]) -> tu
         int(token)
         for response in responses
         for token in response.get("token_ids", ())
-        if isinstance(token, int)
+        if isinstance(token, int) and not isinstance(token, bool) and token >= 0
     ]
     observable = bool(token_ids)
     observation = RawTokenCanary().observe(request_id, token_ids)
     if observation.corrupted:
         return "token-zero", observable, True
     return ("pass" if observable else "unobservable"), observable, False
+
+
+def _bounded_response(response: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep lifecycle artifacts at the raw-token boundary without full text."""
+
+    return {
+        "token_ids": list(response.get("token_ids", ()))[:64],
+        "completion_tokens": response.get("completion_tokens"),
+        "response_evidence": response.get("response_evidence", {}),
+        "chunks": response.get("chunks"),
+        "finish_reason": response.get("finish_reason"),
+        "elapsed_s": response.get("elapsed_s"),
+        "nonfinite_numeric_values": response.get("nonfinite_numeric_values", 0),
+    }
+
+
+def _record_response(result: dict[str, Any], response: Mapping[str, Any], *, key: str = "probe") -> None:
+    """Attach bounded response evidence and exact/non-finite status."""
+
+    result[key] = _bounded_response(response)
+    result["response_token_count_exact"] = _response_token_count_exact(response)
+    result["nonfinite_numeric_values"] = int(response.get("nonfinite_numeric_values", 0) or 0)
 
 
 def manifest(*, base_url: str, model: str, cycles: int) -> dict[str, Any]:
@@ -139,7 +166,8 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
             result.setdefault("control_results", []).append(post_control(base_url, "pause", api_key=api_key, payload={"mode": mode}))
         else:
             result.setdefault("control_results", []).append(post_control(base_url, control, api_key=api_key))
-    workload = Workload(context_target=1024, fresh_tail_target=64, cycles=1)
+    boundary_target = 65 if name in {"tracking-boundary", "page-boundary"} else 1024
+    workload = Workload(context_target=boundary_target, fresh_tail_target=1, cycles=1)
     messages = workload.messages(cycle=0)
     if name == "disconnect":
         result["probe"] = _stream_disconnect(base_url, model, messages, api_key)
@@ -148,7 +176,7 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
         # IDs.  This case gates transport disconnect/lifecycle cleanup; the
         # non-stream companion cases gate the raw-token canary.
         result.update({
-            "status": "pass" if result["health"].get("healthy") else "fail",
+            "status": "pass" if result["health"].get("healthy") and result["probe"].get("chunks_read", 0) >= 2 else "fail",
             "raw_token_ids_observable": False,
             "correctness_scope": "stream-lifecycle-only",
         })
@@ -156,7 +184,8 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
     if name == "abort":
         client = OpenAIStreamClient(base_url, model=model, api_key=api_key, raw_token_probe=False)
         with ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(client.complete, messages, thinking=True, tools=True, max_tokens=256)
+            long_messages = Workload(context_target=32_000, fresh_tail_target=0).messages(cycle=0)
+            future = executor.submit(client.complete, long_messages, thinking=True, tools=True, max_tokens=256)
             time.sleep(0.2)
             try:
                 result.setdefault("control_results", []).append(post_control(base_url, "abort-all", api_key=api_key))
@@ -166,6 +195,8 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
                 result["probe"] = future.result(timeout=120)
             except Exception as exc:  # the expected outcome is an aborted HTTP stream
                 result["probe_error"] = type(exc).__name__
+        if "probe" in result and isinstance(result["probe"], Mapping):
+            _record_response(result, result["probe"])
         aborted = result.get("probe_error") not in {None, "TimeoutError"}
         result.update({
             "status": "pass" if not result.get("control_error") and aborted and _controls_succeeded(result.get("control_results", [])) else "fail",
@@ -179,7 +210,8 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
         # an idle-server control call cannot be mistaken for a lifecycle test.
         client = OpenAIStreamClient(base_url, model=model, api_key=api_key, raw_token_probe=False)
         with ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(client.complete, messages, thinking=True, tools=True, max_tokens=256)
+            long_messages = Workload(context_target=32_000, fresh_tail_target=0).messages(cycle=0)
+            future = executor.submit(client.complete, long_messages, thinking=True, tools=True, max_tokens=256)
             time.sleep(0.2)
             for control in case["controls"]:
                 try:
@@ -196,6 +228,8 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
                 result["probe"] = future.result(timeout=120)
             except Exception as exc:
                 result["probe_error"] = type(exc).__name__
+            if "probe" in result and isinstance(result["probe"], Mapping):
+                _record_response(result, result["probe"])
             probe_completed = "probe" in result or result.get("probe_error") not in {None, "TimeoutError"}
             result["status"] = "pass" if not result.get("control_errors") and probe_completed and _controls_succeeded(result.get("control_results", [])) else "fail"
         result["raw_token_ids_observable"] = False
@@ -206,10 +240,19 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
             futures = [executor.submit(client.complete, messages, thinking=True, tools=True, max_tokens=16) for _ in range(4)]
             result["probe"] = [future.result() for future in futures]
         result["c1_after"] = client.complete(messages, thinking=True, tools=True, max_tokens=16)
+        result["probe"] = [_bounded_response(response) for response in result["probe"]]
+        result["c1_after"] = _bounded_response(result["c1_after"])
         status, observable, token_zero = _classify_raw_tokens(
             f"lifecycle:{name}", [*result["probe"], result["c1_after"]]
         )
-        result.update({"status": status, "raw_token_ids_observable": observable, "raw_token_zero": token_zero})
+        all_responses = [*result["probe"], result["c1_after"]]
+        result.update({
+            "status": status,
+            "raw_token_ids_observable": observable,
+            "raw_token_zero": token_zero,
+            "response_token_count_exact": bool(all(_response_token_count_exact(response) for response in all_responses)),
+            "nonfinite_numeric_values": sum(int(response.get("nonfinite_numeric_values", 0) or 0) for response in all_responses),
+        })
         return result
     if name == "immediate-retry":
         client = OpenAIStreamClient(base_url, model=model, api_key=api_key, raw_token_probe=True)
@@ -220,7 +263,9 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
             "status": status,
             "raw_token_ids_observable": observable,
             "raw_token_zero": token_zero,
-            "probe": [first, second],
+            "probe": [_bounded_response(first), _bounded_response(second)],
+            "response_token_count_exact": _response_token_count_exact(first) and _response_token_count_exact(second),
+            "nonfinite_numeric_values": int(first.get("nonfinite_numeric_values", 0) or 0) + int(second.get("nonfinite_numeric_values", 0) or 0),
         })
         return result
     # A small deterministic request confirms the server can accept traffic
@@ -233,6 +278,7 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
         tools=True,
         max_tokens=16,
     )
+    _record_response(result, response)
     observation = RawTokenCanary().observe(f"lifecycle:{name}", response.get("token_ids", ()))
     observable = bool(response.get("token_ids"))
     result.update({
@@ -240,6 +286,7 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
         "raw_token_ids_observable": observable,
         "elapsed_s": response.get("elapsed_s"),
         "finish_reason": response.get("finish_reason"),
+        "raw_token_zero": observation.corrupted,
     })
     return result
 
@@ -267,14 +314,24 @@ def main(argv: list[str] | None = None) -> int:
     results = []
     for cycle in range(args.cycles):
         for name in selected:
-            item = execute_case(
-                name,
-                base_url=args.base_url,
-                model=args.model,
-                api_key=args.api_key or os.environ.get("Q38_API_KEY"),
-                allow_destructive=args.allow_destructive,
-            )
+            try:
+                item = execute_case(
+                    name,
+                    base_url=args.base_url,
+                    model=args.model,
+                    api_key=args.api_key or os.environ.get("Q38_API_KEY"),
+                    allow_destructive=args.allow_destructive,
+                )
+            except Exception as exc:
+                # Preserve a per-variant failure record rather than aborting
+                # the matrix and losing the evidence for earlier cases.
+                item = {
+                    "name": name,
+                    "status": "fail",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
             item["cycle"] = cycle
+            item["nonfinite_numeric_values"] = len(nonfinite_paths(item))
             results.append(item)
             print(json.dumps(results[-1], sort_keys=True))
     document["results"] = results

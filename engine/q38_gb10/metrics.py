@@ -17,11 +17,29 @@ class AcceptanceSample:
     batch_size: int | None = None
     step: int | None = None
 
+    def __post_init__(self) -> None:
+        values = (self.accepted_tokens, self.drafted_tokens, self.acceptance_rate)
+        if any(not math.isfinite(float(value)) for value in values):
+            raise ValueError("acceptance samples must be finite")
+        if self.accepted_tokens < 0 or self.drafted_tokens < 0 or self.accepted_tokens > self.drafted_tokens:
+            raise ValueError("accepted tokens must be within drafted tokens")
+        if not 0.0 <= self.acceptance_rate <= 1.0:
+            raise ValueError("acceptance rate must be in [0, 1]")
+        for name, value in (("batch_size", self.batch_size), ("step", self.step)):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise ValueError(f"{name} must be a non-negative integer when present")
+
 
 @dataclass(frozen=True)
 class PowerSample:
     timestamp_s: float
     watts: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(float(self.timestamp_s)) or not math.isfinite(float(self.watts)):
+            raise ValueError("power samples must be finite")
+        if self.watts < 0:
+            raise ValueError("power must be non-negative")
 
 
 @dataclass
@@ -51,6 +69,14 @@ class Trial:
     token_count_exact: bool = False
 
     def __post_init__(self) -> None:
+        for name, value in (
+            ("concurrency", self.concurrency),
+            ("prompt_tokens", self.prompt_tokens),
+            ("output_tokens", self.output_tokens),
+            ("elapsed_s", self.elapsed_s),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ValueError(f"{name} must be finite and numeric")
         if self.concurrency < 1 or self.prompt_tokens < 0 or self.output_tokens < 0 or self.elapsed_s < 0:
             raise ValueError("trial dimensions and elapsed time must be non-negative")
         for name, value in (
@@ -70,6 +96,8 @@ class Trial:
         ):
             if value is not None and (not math.isfinite(float(value)) or value < 0):
                 raise ValueError(f"{name} must be finite and non-negative")
+        if isinstance(self.errors, bool) or not isinstance(self.errors, int) or self.errors < 0:
+            raise ValueError("errors must be a non-negative integer")
         for name, hit, prompt in (
             ("cache", self.cache_hit_tokens, self.cache_prompt_tokens),
             ("cache_kv", self.cache_kv_hit_tokens, self.cache_kv_prompt_tokens),
@@ -139,7 +167,14 @@ class Trial:
 def integrate_power(samples: Iterable[PowerSample]) -> float:
     """Trapezoid-integrate GPU-rail watts over monotonic timestamp samples."""
 
-    ordered = sorted(samples, key=lambda sample: sample.timestamp_s)
+    ordered = []
+    for sample in samples:
+        timestamp = float(sample.timestamp_s)
+        watts = float(sample.watts)
+        if not math.isfinite(timestamp) or not math.isfinite(watts) or watts < 0:
+            raise ValueError("power samples must be finite and non-negative")
+        ordered.append(sample)
+    ordered.sort(key=lambda sample: sample.timestamp_s)
     if len(ordered) < 2:
         return 0.0
     return sum(
@@ -155,7 +190,13 @@ def percentile(values: Sequence[float], fraction: float) -> float | None:
         return None
     if not 0 <= fraction <= 1:
         raise ValueError("fraction must be in [0, 1]")
-    ordered = sorted(float(value) for value in values)
+    ordered = []
+    for value in values:
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ValueError("percentile values must be finite")
+        ordered.append(numeric)
+    ordered.sort()
     if len(ordered) == 1:
         return ordered[0]
     position = (len(ordered) - 1) * fraction
@@ -177,9 +218,11 @@ def parse_prometheus(text: str) -> dict[str, float]:
         if not match:
             continue
         try:
-            values[match.group("name")] = float(match.group("value"))
+            value = float(match.group("value"))
         except ValueError:
             continue
+        if math.isfinite(value):
+            values[match.group("name")] = value
     return values
 
 
@@ -192,8 +235,13 @@ def prometheus_delta(before: Mapping[str, float], after: Mapping[str, float]) ->
 
     delta: dict[str, float] = {}
     for name in sorted(set(before) | set(after)):
-        old = float(before.get(name, 0.0))
-        new = float(after.get(name, 0.0))
+        try:
+            old = float(before.get(name, 0.0))
+            new = float(after.get(name, 0.0))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(old) or not math.isfinite(new):
+            continue
         delta[name] = new - old if new >= old else new
     return delta
 

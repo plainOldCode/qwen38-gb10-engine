@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 import math
 from typing import Any, Iterable, Mapping
 
@@ -87,6 +86,12 @@ class EngineRuntime:
     ) -> None:
         handle = self._handle(request_id)
         self.state.verify_target(handle, accepted_length=accepted_length)
+        if accepted_length == 0:
+            # A rejected draft must never become a cache lineage.  The target
+            # path remains active and can publish its own next token.
+            self.state.reject_draft(handle)
+            self._update_slot_gauge()
+            return
         self.state.commit(handle, prefix=prefix, prefix_length=prefix_length)
         self.metrics.inc("speculative_commits")
         self._update_slot_gauge()
@@ -219,6 +224,23 @@ class EngineRuntime:
         self.metrics.set("graph_metadata_version", metadata.metadata_version)
         return metadata
 
+    def compacted_row_map(self, request_ids: Iterable[str]) -> tuple[int, ...]:
+        """Resolve compacted scheduler rows to stable state-slot owners.
+
+        This is deliberately a read-only map.  Reordering rows changes only
+        the returned tuple; it never moves or reuses the underlying recurrent
+        state, so a stale row cannot write into another request's lineage.
+        """
+
+        ids = tuple(str(request_id) for request_id in request_ids)
+        if len(set(ids)) != len(ids):
+            raise StateError("compacted request IDs must be unique")
+        slots: list[int] = []
+        for request_id in ids:
+            slots.append(self._handle(request_id).slot_id)
+        self.metrics.set("compacted_batch_size", len(slots))
+        return tuple(slots)
+
     def replay_graph(self, *, capture_bucket: int, state_epoch: int, metadata_version: int) -> GraphMetadata:
         try:
             return self.graph.check_replay(
@@ -260,9 +282,12 @@ class EngineRuntime:
     def snapshot(self) -> dict[str, Any]:
         observations = self.canary.observations()
         first_divergence = next((observation for observation in observations if observation.corrupted), None)
+        current_graph = self.graph.current()
         return {
             "state": {"occupancy": self.state.occupancy(), "metrics": self.state.metrics()},
-            "graph": {"current": asdict(self.graph.current()) if self.graph.current() else None, "fallbacks": self.graph.fallback_count()},
+            # ``provided_fields`` is host-side validation bookkeeping and may
+            # be a frozenset; expose only the JSON-safe device payload.
+            "graph": {"current": current_graph.device_payload() if current_graph else None, "fallbacks": self.graph.fallback_count()},
             "metrics": self.metrics.snapshot(),
             "canary": {
                 "detections": self.canary.detections,

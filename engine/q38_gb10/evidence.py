@@ -38,6 +38,37 @@ def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def nonfinite_paths(value: Any, *, _path: str = "", limit: int = 64) -> list[str]:
+    """Return bounded paths to NaN/Inf values in provider evidence.
+
+    JSON permits non-standard ``NaN``/``Infinity`` values in Python's parser;
+    checking them before detokenization keeps a silent HTTP-200 corruption
+    from being accepted as a valid release result.
+    """
+
+    found: list[str] = []
+
+    def visit(item: Any, path: str) -> None:
+        if len(found) >= limit:
+            return
+        if isinstance(item, float) and not math.isfinite(item):
+            found.append(path or "$")
+            return
+        if isinstance(item, Mapping):
+            for key, child in item.items():
+                visit(child, f"{path}.{key}" if path else str(key))
+                if len(found) >= limit:
+                    return
+        elif isinstance(item, (list, tuple)):
+            for index, child in enumerate(item):
+                visit(child, f"{path}[{index}]")
+                if len(found) >= limit:
+                    return
+
+    visit(value, _path)
+    return found
+
+
 class Metrics:
     """Process-local counters/gauges; Prometheus export can wrap this later."""
 

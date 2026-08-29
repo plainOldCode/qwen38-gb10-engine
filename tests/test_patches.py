@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from patches.queue import PatchSpec, apply_text_replacement
+from patches.queue import PatchSpec, apply_text_replacement, load_specs
+from engine.q38_gb10.errors import PatchError
 
 
 class PatchTests(unittest.TestCase):
@@ -30,6 +32,16 @@ class PatchTests(unittest.TestCase):
             self.assertEqual(first["status"], "applied")
             self.assertEqual(second["status"], "already-applied")
             self.assertEqual(target.read_text(encoding="utf-8"), "# q38-engine:test\nafter\n")
+
+    def test_manifest_requires_immutable_input_digests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "manifest.json"
+            manifest.write_text(json.dumps({"queue": [{
+                "id": "000-test", "kind": "assert", "target": "module.py",
+                "expected_sha256": "", "anchors": [], "marker": "m",
+            }]}), encoding="utf-8")
+            with self.assertRaises(PatchError):
+                load_specs(manifest)
 
 
 if __name__ == "__main__":

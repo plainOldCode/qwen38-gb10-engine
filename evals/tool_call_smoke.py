@@ -17,8 +17,8 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from engine.q38_gb10.canary import RawTokenCanary
-from engine.q38_gb10.evidence import write_artifact
-from evals.bang_loop_repro import _extract_token_ids
+from engine.q38_gb10.evidence import nonfinite_paths, write_artifact
+from evals.bang_loop_repro import _completion_tokens, _extract_token_ids, _response_token_count_exact
 
 
 TOOL_NAME = "lookup_release_note"
@@ -91,15 +91,22 @@ def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int) -> d
     started = time.monotonic()
     with urllib.request.urlopen(request, timeout=120) as response:
         payload = json.loads(response.read().decode("utf-8", errors="replace"))
+    if not isinstance(payload, dict):
+        raise ValueError("tool-call response must be a JSON object")
     result = validate_tool_response(payload)
+    nonfinite_numeric_values = len(nonfinite_paths(payload))
     token_ids = result.get("token_ids") or []
+    completion_tokens = _completion_tokens(payload)
     observation = RawTokenCanary().observe("tool-call-smoke", token_ids)
     result.update({
         "elapsed_s": time.monotonic() - started,
         "raw_token_ids_observable": bool(token_ids),
         "raw_token_zero": observation.corrupted,
+        "nonfinite_numeric_values": nonfinite_numeric_values,
+        "completion_tokens": completion_tokens,
+        "token_count_exact": _response_token_count_exact({"token_ids": token_ids, "completion_tokens": completion_tokens}),
     })
-    result["status"] = "pass" if result["exact_expected_call"] and token_ids and not observation.corrupted else "fail"
+    result["status"] = "pass" if result["exact_expected_call"] and token_ids and not observation.corrupted and nonfinite_numeric_values == 0 and result["token_count_exact"] else "fail"
     return result
 
 

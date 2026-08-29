@@ -16,8 +16,8 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from engine.q38_gb10.canary import RawTokenCanary
-from engine.q38_gb10.evidence import write_artifact
-from evals.bang_loop_repro import OpenAIStreamClient, Workload, _token_count
+from engine.q38_gb10.evidence import nonfinite_paths, write_artifact
+from evals.bang_loop_repro import OpenAIStreamClient, Workload, _response_token_count_exact, _token_count
 from evals.throughput_energy import _hardware_preflight
 
 
@@ -58,6 +58,30 @@ SOAK_TRAFFIC: tuple[dict[str, Any], ...] = (
         "tools": False,
         "context_target": 1_024,
         "fresh_tail_target": 256,
+    },
+    # The cache-growth sequence is deliberately separate from the native
+    # context envelope: it catches length-dependent tracking/page shortcuts
+    # while a previously warm prefix is extended in three steps.
+    {
+        "name": "40k-cache-growth",
+        "thinking": True,
+        "tools": True,
+        "context_target": 40_000,
+        "fresh_tail_target": 0,
+    },
+    {
+        "name": "45k-cache-growth",
+        "thinking": True,
+        "tools": True,
+        "context_target": 45_000,
+        "fresh_tail_target": 0,
+    },
+    {
+        "name": "50k-cache-growth",
+        "thinking": True,
+        "tools": True,
+        "context_target": 50_000,
+        "fresh_tail_target": 0,
     },
 )
 
@@ -135,6 +159,8 @@ def main() -> int:
     errors = 0
     token_zero = 0
     observed = 0
+    response_token_count_exact = True
+    nonfinite_numeric_values = 0
     elapsed_samples: list[float] = []
     while time.monotonic() < deadline:
         workload = workloads[cycles % len(workloads)]
@@ -154,8 +180,10 @@ def main() -> int:
             for index, future in enumerate(as_completed(futures)):
                 try:
                     response = future.result()
+                    nonfinite_numeric_values += len(nonfinite_paths(response))
                     ids = response.get("token_ids", ())
                     observed += bool(ids)
+                    response_token_count_exact = response_token_count_exact and _response_token_count_exact(response)
                     observation = canary.observe(f"soak:{cycles}:{index}", ids)
                     token_zero += int(observation.corrupted)
                     if observation.corrupted:
@@ -169,7 +197,6 @@ def main() -> int:
     result = {
         "manifest": manifest,
         "hardware_preflight": hardware_preflight,
-        "token_count_exact": manifest["token_count_exact"],
         "started_at": started,
         "finished_at": time.time(),
         "elapsed_seconds": time.monotonic() - started,
@@ -177,8 +204,12 @@ def main() -> int:
         "errors": errors,
         "raw_token_zero_detections": token_zero,
         "raw_token_observable_responses": observed,
+        "token_count_exact": bool(manifest.get("token_count_exact")) and response_token_count_exact,
+        "prompt_token_count_exact": manifest.get("token_count_exact"),
+        "response_token_count_exact": response_token_count_exact,
+        "nonfinite_numeric_values": nonfinite_numeric_values,
         "cycle_elapsed_s": elapsed_samples,
-        "status": "pass" if errors == 0 and token_zero == 0 and observed > 0 else "fail",
+        "status": "pass" if errors == 0 and token_zero == 0 and observed > 0 and manifest.get("token_count_exact") and response_token_count_exact and nonfinite_numeric_values == 0 else "fail",
     }
     if args.output_dir:
         write_artifact(args.output_dir, "native-256k-soak.json", result)

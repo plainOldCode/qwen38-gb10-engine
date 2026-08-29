@@ -13,6 +13,10 @@ Qwen tokenizer, token ID `0` maps to `!`; a provider that does not expose token
 IDs must be recorded as **unobservable**, not converted into proof by looking
 at detokenized text alone.
 
+The artifact must also prove exact prompt/provider completion-token parity
+(`Q38_TOKENIZER_PATH` plus raw IDs); estimate-only counts or NaN/Inf evidence do
+not close the gate.
+
 ## Required artifact
 
 Save the profile/image/model hashes, rendered-prompt hashes and token counts,

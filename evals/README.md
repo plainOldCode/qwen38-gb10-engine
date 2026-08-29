@@ -6,8 +6,9 @@ at the first raw token-ID-0 observation. The default correctness mode uses
 SGLang's non-stream `return_token_ids=true` response because SGLang rejects
 token IDs on streaming chat responses; pass `--streaming` to exercise the wire
 path separately. It does not flush or restart a server. Exact token counts require
-`Q38_TOKENIZER_PATH`; otherwise the manifest marks its character-ratio count as
-an estimate.
+`Q38_TOKENIZER_PATH` pointing at the complete Hugging Face snapshot (including
+its sibling `blobs/` directory); otherwise the manifest marks its
+character-ratio count as an estimate.
 
 The other gates are intentionally separate:
 
@@ -23,8 +24,10 @@ The other gates are intentionally separate:
   GPU-rail tokens/J at the fixed 2000 MHz cap. Use
   `--skip-hardware-preflight` only for a documented diagnostic run.
 * `soak.py --execute` runs the mixed thinking/tool/non-thinking traffic profile
-  across native-256K, 190K, 120K, 32K, and 1K contexts (eight hours by
-  default) and stops at the first raw-token canary event.
-* `release_gate.py` evaluates saved BANG/lifecycle/soak and throughput reports
-  against the M6/M7 thresholds without contacting or mutating a server; missing
-  evidence fails closed.
+  across native-256K, 190K, 120K, 32K, and 1K contexts plus the 40K→45K→50K
+  cache-growth sequence (eight hours by default) and stops at the first
+  raw-token canary event.
+* `release_gate.py` evaluates saved BANG/lifecycle/soak, stream/tool, warmup,
+  provenance, and throughput reports against the M6/M7 thresholds without
+  contacting or mutating a server; missing evidence and non-finite numeric
+  fields fail closed.

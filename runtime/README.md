@@ -18,8 +18,11 @@ credentials remain process environment variables.
 The direct path verifies the derived image against `vendor/manifest.json`,
 checks that the worker has the same image ID and NCCL SHA-256, and assumes the
 model snapshot and compiler caches already exist
-on both nodes. Download/rsync is kept separate so a benchmark cannot silently
-change its weights or cache provenance. It mounts the pinned host
+on both nodes. Hugging Face snapshots are symlink trees, so the launcher mounts
+the sibling `blobs/` directory at `/blobs` as well as the stable `/model`
+snapshot path; a missing blob store fails closed. Download/rsync is kept
+separate so a benchmark cannot silently change its weights or cache provenance.
+It mounts the pinned host
 `libnccl.so.2.30.7` both as `LD_PRELOAD` and over PyTorch's NCCL library path,
 then runs read-only CX7 MTU-9000 and clock-cap preflights. Use `--skip-clock-preflight` or `--skip-mtu-preflight` only
 for a documented diagnostic experiment. It also pins a paired-rank PyTorch
@@ -32,5 +35,6 @@ the native `--api-key` flag inside the container, so credentials do not appear
 in generated dry-run plans or remote SSH command lines. `runtime/q38_plugin.py`
 is the explicit downstream callback surface. The
 SGLang overlay calls it at request ownership, NEXTN draft/verify, graph
-metadata, cache/timing/GPU telemetry, and pre-detokenization token boundaries;
-it does not monkey-patch private classes at import time.
+metadata, compacted-row mapping, cache/timing/GPU telemetry, and
+pre-detokenization token boundaries; it does not monkey-patch private classes
+at import time.

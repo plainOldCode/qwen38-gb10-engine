@@ -16,7 +16,7 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine.q38_gb10.evidence import write_artifact
+from engine.q38_gb10.evidence import nonfinite_paths, write_artifact
 
 
 def validate_stream_result(*, chunks: int, done: bool, content: str, usage: Any, finish_reason: str | None) -> str:
@@ -58,6 +58,7 @@ def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int, thin
     reasoning = []
     usage = None
     finish_reason = None
+    nonfinite_numeric_values = 0
     with urllib.request.urlopen(request, timeout=120) as response:
         for raw_line in response:
             line = raw_line.decode("utf-8", errors="replace").strip()
@@ -71,6 +72,9 @@ def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int, thin
                 chunk = json.loads(data)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(chunk, dict):
+                continue
+            nonfinite_numeric_values += len(nonfinite_paths(chunk))
             chunks += 1
             usage = chunk.get("usage") or usage
             for choice in chunk.get("choices", []) if isinstance(chunk.get("choices"), list) else []:
@@ -81,8 +85,11 @@ def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int, thin
                     reasoning.append(delta["reasoning_content"])
                 if isinstance(choice, dict) and choice.get("finish_reason"):
                     finish_reason = choice["finish_reason"]
+    status = validate_stream_result(chunks=chunks, done=done, content="".join(text), usage=usage, finish_reason=finish_reason)
+    if nonfinite_numeric_values:
+        status = "fail"
     return {
-        "status": validate_stream_result(chunks=chunks, done=done, content="".join(text), usage=usage, finish_reason=finish_reason),
+        "status": status,
         "chunks": chunks,
         "done_sentinel": done,
         "content": "".join(text),
@@ -91,6 +98,7 @@ def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int, thin
         "finish_reason": finish_reason,
         "elapsed_s": time.monotonic() - started,
         "raw_token_ids_observable": False,
+        "nonfinite_numeric_values": nonfinite_numeric_values,
     }
 
 

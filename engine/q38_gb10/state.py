@@ -34,7 +34,12 @@ def prefix_fingerprint(tokens: Iterable[int] | bytes | str) -> str:
     elif isinstance(tokens, bytes):
         payload = tokens
     else:
-        payload = ",".join(str(int(token)) for token in tokens).encode("ascii")
+        normalized: list[str] = []
+        for token in tokens:
+            if isinstance(token, bool) or not isinstance(token, int) or token < 0:
+                raise StateError("prefix token IDs must be non-negative integers")
+            normalized.append(str(token))
+        payload = ",".join(normalized).encode("ascii")
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -96,6 +101,7 @@ class RequestStateCoordinator:
             "acquires": 0,
             "restores": 0,
             "commits": 0,
+            "draft_rejections": 0,
             "releases": 0,
             "invalidations": 0,
             "quarantines": 0,
@@ -134,7 +140,7 @@ class RequestStateCoordinator:
 
         if not request_id:
             raise StateError("request_id must not be empty")
-        if prefix_length < 0:
+        if isinstance(prefix_length, bool) or not isinstance(prefix_length, int) or prefix_length < 0:
             raise StateError("prefix_length must not be negative")
         with self._lock:
             if request_id in self._by_request:
@@ -143,11 +149,17 @@ class RequestStateCoordinator:
             if fingerprint in self._quarantined:
                 raise StateError(f"prefix lineage is quarantined: {fingerprint}")
             if retained_lineage is not None:
+                stored_lineage = self._lineages.get(fingerprint)
                 if (
                     retained_lineage.quarantined
                     or retained_lineage.prefix_fingerprint != fingerprint
                     or retained_lineage.prefix_length != prefix_length
-                    or fingerprint not in self._lineages
+                    or stored_lineage is None
+                    # A caller may hold a syntactically valid but stale or
+                    # forged RetainedLineage object.  Compare the complete
+                    # immutable record, not only its prefix fields, before
+                    # restoring target/draft state into a new slot.
+                    or retained_lineage != stored_lineage
                 ):
                     self._metrics["lineage_mismatches"] += 1
                     raise StateError("retained lineage does not match the requested prefix")
@@ -210,10 +222,15 @@ class RequestStateCoordinator:
             state = self._state(handle)
             if state.lifecycle != Lifecycle.ACTIVE:
                 raise StateError(f"draft stage requires active state, got {state.lifecycle.value}")
-            tokens = tuple(int(token) for token in proposed_tokens)
+            tokens_list = []
+            for token in proposed_tokens:
+                if isinstance(token, bool) or not isinstance(token, int) or token < 0:
+                    raise StateError("draft token IDs must be non-negative integers")
+                tokens_list.append(int(token))
+            tokens = tuple(tokens_list)
             if not tokens:
                 raise StateError("draft proposal must contain at least one token")
-            if step < 1:
+            if isinstance(step, bool) or not isinstance(step, int) or step < 1:
                 raise StateError("speculative step must be positive")
             state.proposed_tokens = tokens
             state.speculative_step = step
@@ -227,10 +244,32 @@ class RequestStateCoordinator:
             state = self._state(handle)
             if state.lifecycle != Lifecycle.STAGED:
                 raise StateError(f"target verify requires staged state, got {state.lifecycle.value}")
-            if accepted_length < 0 or accepted_length > len(state.proposed_tokens):
+            if isinstance(accepted_length, bool) or not isinstance(accepted_length, int) or accepted_length < 0 or accepted_length > len(state.proposed_tokens):
                 raise StateError("accepted_length is outside the staged proposal")
             state.verified_length = accepted_length
             state.state_epoch += 1
+            return self.snapshot(handle)
+
+    def reject_draft(self, handle: StateHandle) -> RequestState:
+        """Discard a fully rejected NEXTN proposal without publishing it.
+
+        Zero accepted draft tokens are a valid speculative outcome.  They must
+        return the request to the active target lineage, rather than being
+        treated as a committed cache entry or raising an avoidable runtime
+        error.
+        """
+
+        with self._lock:
+            state = self._state(handle)
+            if state.lifecycle != Lifecycle.STAGED:
+                raise StateError(f"draft rejection requires staged state, got {state.lifecycle.value}")
+            if state.verified_length != 0:
+                raise StateError("draft rejection is only valid when no proposed token was accepted")
+            state.proposed_tokens = ()
+            state.speculative_step = 0
+            state.state_epoch += 1
+            state.lifecycle = Lifecycle.ACTIVE
+            self._metrics["draft_rejections"] += 1
             return self.snapshot(handle)
 
     def commit(
@@ -258,7 +297,7 @@ class RequestStateCoordinator:
                 if len(next_fingerprint) != 64 or any(character not in "0123456789abcdef" for character in next_fingerprint):
                     raise StateError("new_prefix_fingerprint must be a lowercase SHA-256 hex digest")
             expected_prefix_length = state.prefix_length + state.verified_length
-            if prefix_length is not None and prefix_length != expected_prefix_length:
+            if prefix_length is not None and (isinstance(prefix_length, bool) or not isinstance(prefix_length, int) or prefix_length != expected_prefix_length):
                 raise StateError(
                     f"resulting prefix length {prefix_length} does not equal "
                     f"verified extension {expected_prefix_length}"

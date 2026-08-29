@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import unittest
+import math
 
 from engine.q38_gb10.metrics import (
     AcceptanceSample,
@@ -13,7 +15,7 @@ from engine.q38_gb10.metrics import (
     prometheus_delta,
     summarize_trials,
 )
-from evals.throughput_energy import _telemetry_sample
+from evals.throughput_energy import _benchmark_prompt, _count_nonfinite_prometheus, _telemetry_sample
 
 
 class MetricsTests(unittest.TestCase):
@@ -59,9 +61,14 @@ class MetricsTests(unittest.TestCase):
         self.assertAlmostEqual(split.cache_gdn_hit_ratio, 0.25)
 
     def test_prometheus_scalar_parser(self):
-        values = parse_prometheus("# HELP x\nsglang:cache_hit_tokens 42\nmetric{a=\"b\"} 2\n")
+        values = parse_prometheus("# HELP x\nsglang:cache_hit_tokens 42\nmetric{a=\"b\"} 2\nbad NaN\n")
         self.assertEqual(values["sglang:cache_hit_tokens"], 42)
         self.assertEqual(values["metric"], 2)
+        self.assertNotIn("bad", values)
+
+    def test_nonfinite_prometheus_samples_are_counted_before_drop(self):
+        text = "metric_nan NaN\nmetric_inf +Inf\nmetric_ok 1\n# HELP ignored NaN\n"
+        self.assertEqual(_count_nonfinite_prometheus(text), 2)
 
     def test_prometheus_delta_is_reset_safe_and_fragment_lookup_is_deterministic(self):
         self.assertEqual(prometheus_delta({"x": 10, "reset": 10}, {"x": 13, "reset": 2}), {"reset": 2, "x": 3})
@@ -73,6 +80,27 @@ class MetricsTests(unittest.TestCase):
         power, rows = _telemetry_sample(None)
         self.assertTrue(power is None or power.watts >= 0)
         self.assertIsInstance(rows, list)
+
+    def test_benchmark_prompt_matches_estimated_input_budget(self):
+        previous = os.environ.pop("Q38_TOKENIZER_PATH", None)
+        try:
+            prompt, count, exact = _benchmark_prompt(256)
+        finally:
+            if previous is not None:
+                os.environ["Q38_TOKENIZER_PATH"] = previous
+        self.assertEqual(count, 256)
+        self.assertFalse(exact)
+        self.assertTrue(prompt.startswith("benchmark token="))
+        _tiny_prompt, tiny_count, tiny_exact = _benchmark_prompt(1)
+        self.assertEqual((tiny_count, tiny_exact), (1, False))
+
+    def test_nonfinite_trial_and_power_evidence_fails_closed(self):
+        with self.assertRaises(ValueError):
+            PowerSample(float("nan"), 10)
+        with self.assertRaises(ValueError):
+            Trial(concurrency=1, prompt_tokens=1, output_tokens=1, elapsed_s=math.inf)
+        with self.assertRaises(ValueError):
+            AcceptanceSample(accepted_tokens=1, drafted_tokens=1, acceptance_rate=math.nan)
 
 
 if __name__ == "__main__":

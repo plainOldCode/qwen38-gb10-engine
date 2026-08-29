@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from engine.q38_gb10.artifacts import ArtifactBundle, redact_text
+from engine.q38_gb10.evidence import nonfinite_paths
 
 
 class ArtifactTests(unittest.TestCase):
@@ -24,6 +25,10 @@ class ArtifactTests(unittest.TestCase):
     def test_redact_text_keeps_nonsecret_token_evidence(self):
         self.assertIn("token_ids=[0]", redact_text("token_ids=[0]"))
         self.assertIn("<redacted>", redact_text("--api-key secret"))
+
+    def test_nonfinite_numeric_evidence_is_located(self):
+        paths = nonfinite_paths({"usage": {"completion_tokens": float("nan")}, "logits": [float("inf")]})
+        self.assertEqual(paths, ["usage.completion_tokens", "logits[0]"])
 
 
 if __name__ == "__main__":

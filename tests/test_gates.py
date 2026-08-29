@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 
 from engine.q38_gb10.gates import evaluate_correctness, evaluate_performance
+from engine.q38_gb10.gates import EXPECTED_LIFECYCLE_VARIANTS
 
 
 class GateTests(unittest.TestCase):
@@ -29,9 +30,11 @@ class GateTests(unittest.TestCase):
 
     def test_performance_requires_strict_reference_exceedance(self):
         report = {
-            "protocol": {"clock_mhz": 2000, "input_tokens": 256, "output_tokens": 128},
+            "protocol": {"clock_mhz": 2000, "thinking": False, "input_tokens": 256, "output_tokens": 128},
+            "prompt": {"token_count": 256, "token_count_exact": True},
             "hardware_preflight": {"passed": True},
             "provider_metrics": {"observed": True},
+            "nonfinite_numeric_values": 0,
             "trials": [
                 {"concurrency": 1, "token_count_exact": True},
                 {"concurrency": 2, "token_count_exact": True},
@@ -49,6 +52,61 @@ class GateTests(unittest.TestCase):
         self.assertTrue(evaluate_performance(report)["passed"])
         report["summary"]["6"]["aggregate_tok_s_median"] = 177.3
         self.assertFalse(evaluate_performance(report)["passed"])
+
+    def test_correctness_requires_all_paired_contracts(self):
+        lifecycle = {
+            "results": [
+                {
+                    "name": name,
+                    "status": "pass",
+                    "nonfinite_numeric_values": 0,
+                    "raw_token_ids_observable": name not in {"disconnect", "abort", "retract", "cache-eviction"},
+                }
+                for name in sorted(EXPECTED_LIFECYCLE_VARIANTS)
+            ]
+        }
+        bang = {
+            "status": "pass",
+            "raw_token_ids_observable": True,
+            "detections": 0,
+            "completed_cycles": 100,
+            "token_count_exact": True,
+            "nonfinite_numeric_values": 0,
+            "manifest": {"token_count_exact": True},
+        }
+        soak = {
+            "status": "pass",
+            "elapsed_seconds": 8 * 60 * 60,
+            "token_count_exact": True,
+            "raw_token_observable_responses": 1,
+            "raw_token_zero_detections": 0,
+            "errors": 0,
+            "nonfinite_numeric_values": 0,
+            "manifest": {
+                "native_context_length": 262144,
+                "token_count_exact": True,
+                "traffic": [{"context_target": 260000}],
+            },
+        }
+        result = evaluate_correctness(
+            bang=bang,
+            lifecycle=lifecycle,
+            soak=soak,
+            stream={"status": "pass", "nonfinite_numeric_values": 0},
+            tool={"status": "pass", "exact_expected_call": True, "token_count_exact": True, "raw_token_zero": False, "nonfinite_numeric_values": 0},
+            warmup={
+                "status": "pass",
+                "request_errors": [],
+                "nonfinite_numeric_values": 0,
+                "cache_postcondition": {"passed": True},
+                "worker_cache_postcondition": {"passed": True},
+            },
+            provenance={
+                "runtime_equality": {"passed": True},
+                "worker_equality": {"status": "equal"},
+            },
+        )
+        self.assertTrue(result["passed"])
 
 
 if __name__ == "__main__":

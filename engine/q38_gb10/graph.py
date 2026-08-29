@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from threading import RLock
 from typing import Any, Iterable
 
@@ -27,6 +27,11 @@ class GraphMetadata:
     draft_positions: tuple[int, ...] = ()
     target_commit_lengths: tuple[int, ...] = ()
     sentinel: int = -1
+    # Padding is materialized for every device buffer, including optional
+    # metadata that the caller did not provide.  Keep presence separately so
+    # validation does not mistake an intentionally absent buffer (all
+    # sentinels) for a corrupt live row.
+    provided_fields: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False)
 
     @property
     def header(self) -> dict[str, int]:
@@ -75,12 +80,26 @@ class GraphMetadata:
             values = getattr(self, name)
             if values and len(values) != self.capture_bucket:
                 raise GraphMetadataMismatch(f"{name} must be padded to capture bucket")
-        if self.qsa_cu_seqlens and self.qsa_cu_seqlens[0] != self.sentinel:
+            provided = name in self.provided_fields or any(value != self.sentinel for value in values)
+            if provided and any(value < 0 for value in values[: self.live_batch_size]):
+                raise GraphMetadataMismatch(f"{name} live rows must not contain negative ownership metadata")
+            if provided and any(value == self.sentinel for value in values[: self.live_batch_size]):
+                raise GraphMetadataMismatch(f"{name} live rows must not contain the padding sentinel")
+        request_slots_provided = "request_slots" in self.provided_fields or any(value != self.sentinel for value in self.request_slots)
+        if request_slots_provided and any(value < 0 for value in self.request_slots[: self.live_batch_size]):
+            raise GraphMetadataMismatch("request_slots live rows must be non-negative")
+        if request_slots_provided and any(value == self.sentinel for value in self.request_slots[: self.live_batch_size]):
+            raise GraphMetadataMismatch("request_slots live rows must not contain the padding sentinel")
+        qsa_provided = "qsa_cu_seqlens" in self.provided_fields or any(value != self.sentinel for value in self.qsa_cu_seqlens)
+        if qsa_provided:
             live_boundaries = self.qsa_cu_seqlens[: self.live_batch_size + 1]
-            if not live_boundaries or live_boundaries[0] != 0:
-                raise GraphMetadataMismatch("qsa_cu_seqlens must start at zero")
-            if any(left > right for left, right in zip(live_boundaries, live_boundaries[1:])):
-                raise GraphMetadataMismatch("qsa_cu_seqlens live boundaries must be monotonic")
+            if self.live_batch_size:
+                if not live_boundaries or live_boundaries[0] != 0:
+                    raise GraphMetadataMismatch("qsa_cu_seqlens must start at zero")
+                if any(value < 0 or value == self.sentinel for value in live_boundaries):
+                    raise GraphMetadataMismatch("qsa_cu_seqlens live boundaries must not contain padding sentinels")
+                if any(left > right for left, right in zip(live_boundaries, live_boundaries[1:])):
+                    raise GraphMetadataMismatch("qsa_cu_seqlens live boundaries must be monotonic")
             if any(value != self.sentinel for value in self.qsa_cu_seqlens[self.live_batch_size + 1 :]):
                 raise GraphMetadataMismatch("qsa_cu_seqlens padding must use the sentinel")
         return self
@@ -129,19 +148,29 @@ class GraphMetadataStore:
             # A malformed update must not consume a version number or leave a
             # caller observing a partially advanced epoch.
             next_version = self._version + 1
+            fields = {
+                "request_slots": tuple(int(value) for value in request_slots),
+                "qsa_cu_seqlens": tuple(int(value) for value in qsa_cu_seqlens),
+                "positions": tuple(int(value) for value in positions),
+                "kv_row_ids": tuple(int(value) for value in kv_row_ids),
+                "mamba_slots": tuple(int(value) for value in mamba_slots),
+                "draft_positions": tuple(int(value) for value in draft_positions),
+                "target_commit_lengths": tuple(int(value) for value in target_commit_lengths),
+            }
             metadata = GraphMetadata(
                 capture_bucket=capture_bucket,
                 live_batch_size=live_batch_size,
                 metadata_version=next_version,
                 state_epoch=state_epoch,
-                request_slots=self._pad(request_slots, capture_bucket, sentinel),
-                qsa_cu_seqlens=self._pad_boundaries(qsa_cu_seqlens, capture_bucket, sentinel),
-                positions=self._pad(positions, capture_bucket, sentinel),
-                kv_row_ids=self._pad(kv_row_ids, capture_bucket, sentinel),
-                mamba_slots=self._pad(mamba_slots, capture_bucket, sentinel),
-                draft_positions=self._pad(draft_positions, capture_bucket, sentinel),
-                target_commit_lengths=self._pad(target_commit_lengths, capture_bucket, sentinel),
+                request_slots=self._pad(fields["request_slots"], capture_bucket, sentinel),
+                qsa_cu_seqlens=self._pad_boundaries(fields["qsa_cu_seqlens"], capture_bucket, sentinel),
+                positions=self._pad(fields["positions"], capture_bucket, sentinel),
+                kv_row_ids=self._pad(fields["kv_row_ids"], capture_bucket, sentinel),
+                mamba_slots=self._pad(fields["mamba_slots"], capture_bucket, sentinel),
+                draft_positions=self._pad(fields["draft_positions"], capture_bucket, sentinel),
+                target_commit_lengths=self._pad(fields["target_commit_lengths"], capture_bucket, sentinel),
                 sentinel=sentinel,
+                provided_fields=frozenset(name for name, values in fields.items() if values),
             ).validate()
             self._version = next_version
             self._metadata = metadata

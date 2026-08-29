@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import unittest
 import shlex
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 from engine.q38_gb10.profiles import load_profile
+from engine.q38_gb10.errors import EngineError
 from runtime.direct_launcher import DirectLaunchOptions, build_direct_plan, status_direct
 from runtime.launcher import reference_environment
 
@@ -44,7 +47,7 @@ class DirectLauncherTests(unittest.TestCase):
         profile = load_profile("a5-production-fp8")
         environment = reference_environment(profile, host="0.0.0.0", port=8888, dist_port=26400)
         self.assertEqual(environment["SERVED_MODEL_NAME"], profile.served_model_name)
-        self.assertEqual(environment["CUDA_GRAPH_BS"], "1 2 3 4 5 6 7 8 10 12 14 16")
+        self.assertEqual(environment["CUDA_GRAPH_BS"], "1 2 3 4 5 6 7 8 10 12 14 16 20 24 28")
         self.assertEqual(environment["KV_CACHE_DTYPE"], "fp8_e4m3")
 
     def test_direct_status_is_not_owned_without_state(self):
@@ -65,6 +68,30 @@ class DirectLauncherTests(unittest.TestCase):
         rendered = shlex.join(plan.worker_ssh_command)
         self.assertIn("sh -lc 'docker run", rendered)
 
+    def test_huggingface_snapshot_mounts_sibling_blobs(self):
+        # Snapshot files are relative symlinks to ``../../blobs``.  The direct
+        # launcher keeps /model stable but must expose the blob target too.
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "models--qwen"
+            snapshot = repo / "snapshots" / "abc"
+            blobs = repo / "blobs"
+            snapshot.mkdir(parents=True)
+            blobs.mkdir()
+            plan = build_direct_plan(
+                load_profile("a0-oracle"),
+                DirectLaunchOptions(model_path=str(snapshot), worker_model_path="/worker/models/qwen"),
+            )
+            head = list(plan.head_command)
+            self.assertIn(f"{blobs}:/blobs:ro", head)
+
+    def test_remote_snapshot_blob_mount_is_rendered_without_local_worker_path(self):
+        remote_snapshot = "/home/gx10-02/.cache/huggingface/hub/models--qwen/snapshots/abc"
+        plan = build_direct_plan(
+            load_profile("a0-oracle"),
+            DirectLaunchOptions(model_path="/models/qwen", worker_model_path=remote_snapshot),
+        )
+        self.assertIn("/home/gx10-02/.cache/huggingface/hub/models--qwen/blobs:/blobs:ro", list(plan.worker_command))
+
     def test_api_key_is_not_embedded_in_generated_argv(self):
         with patch.dict("os.environ", {"Q38_API_KEY": "do-not-leak"}, clear=False):
             plan = build_direct_plan(
@@ -73,6 +100,11 @@ class DirectLauncherTests(unittest.TestCase):
             )
         self.assertNotIn("do-not-leak", " ".join(plan.head_command))
         self.assertIn("Q38_API_KEY", plan.head_command)
+
+    def test_malformed_deployment_port_fails_as_engine_error(self):
+        with patch.dict("os.environ", {"PORT": "not-an-int"}, clear=False):
+            with self.assertRaises(EngineError):
+                DirectLaunchOptions().resolved()
 
 
 if __name__ == "__main__":

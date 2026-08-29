@@ -76,6 +76,44 @@ class StateTests(unittest.TestCase):
         with self.assertRaises(StateError):
             coordinator.commit(handle, prefix="ab", prefix_length=99)
 
+    def test_zero_acceptance_discards_draft_without_cache_commit(self):
+        coordinator = RequestStateCoordinator(1)
+        handle = coordinator.acquire("r1", prefix="a", prefix_length=1)
+        coordinator.stage_draft(handle, [2, 3], step=1)
+        coordinator.verify_target(handle, accepted_length=0)
+        state = coordinator.reject_draft(handle)
+        self.assertEqual(state.lifecycle, Lifecycle.ACTIVE)
+        self.assertEqual(state.proposed_tokens, ())
+        self.assertEqual(coordinator.metrics()["draft_rejections"], 1)
+
+    def test_retained_lineage_requires_the_complete_stored_record(self):
+        coordinator = RequestStateCoordinator(1)
+        handle = coordinator.acquire("r1", prefix=[1], prefix_length=1)
+        coordinator.stage_draft(handle, [2], step=1)
+        coordinator.verify_target(handle, accepted_length=1)
+        coordinator.commit(handle, prefix=[1, 2], prefix_length=2)
+        lineage = coordinator.release(handle)
+        self.assertIsNotNone(lineage)
+        forged = type(lineage)(
+            request_id=lineage.request_id,
+            prefix_fingerprint=lineage.prefix_fingerprint,
+            prefix_length=lineage.prefix_length,
+            target_lineage="forged-target",
+            draft_lineage=lineage.draft_lineage,
+            commit_epoch=lineage.commit_epoch,
+            state_epoch=lineage.state_epoch,
+        )
+        with self.assertRaises(StateError):
+            coordinator.acquire("r2", prefix=[1, 2], prefix_length=2, retained_lineage=forged)
+
+    def test_state_metadata_rejects_boolean_or_negative_dimensions(self):
+        coordinator = RequestStateCoordinator(1)
+        with self.assertRaises(StateError):
+            coordinator.acquire("r1", prefix=[1], prefix_length=True)
+        handle = coordinator.acquire("r1", prefix=[1], prefix_length=1)
+        with self.assertRaises(StateError):
+            coordinator.stage_draft(handle, [True], step=1)
+
 
 if __name__ == "__main__":
     unittest.main()

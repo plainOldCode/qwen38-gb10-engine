@@ -47,6 +47,14 @@ python3 evals/soak.py --execute --worker-ssh gx10-02@192.168.100.11 \
 python3 scripts/warmup.py --execute --worker-ssh gx10-02@192.168.100.11 \
   --worker-cache-base /home/gx10-02/qwen38-gb10-engine/.cache/q38-engine \
   --required-cache-roots triton
+
+# release gate (all listed reports are required for M6/M7)
+python3 evals/release_gate.py --bang artifacts/raw/bang-001-summary.json \
+  --lifecycle artifacts/raw/bang-001-lifecycle.json \
+  --stream artifacts/raw/stream-smoke.json --tool artifacts/raw/tool-call-smoke.json \
+  --warmup artifacts/raw/warmup.json --soak artifacts/raw/native-256k-soak.json \
+  --provenance artifacts/raw/<run>/manifest.json \
+  --throughput artifacts/raw/throughput-energy.json
 ```
 
 The wrapper passes the API key only to the child process; it is redacted from

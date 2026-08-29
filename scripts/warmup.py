@@ -14,8 +14,9 @@ from pathlib import Path
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine.q38_gb10.evidence import write_artifact
+from engine.q38_gb10.evidence import nonfinite_paths, write_artifact
 from engine.q38_gb10.cache import CacheRoot, postcondition, snapshot, snapshot_remote
+from evals.throughput_energy import _benchmark_prompt
 
 
 def request(base_url: str, model: str, prompt: str, *, api_key: str | None, max_tokens: int) -> dict:
@@ -57,6 +58,10 @@ def main() -> int:
         parser.error("--shapes must contain positive integers")
     if args.max_tokens < 1:
         parser.error("--max-tokens must be positive")
+    shape_token_contracts = []
+    for shape in shapes:
+        _prompt, count, exact = _benchmark_prompt(shape)
+        shape_token_contracts.append({"shape": shape, "prompt_tokens": count, "exact": exact})
     manifest = {
         "shapes": shapes,
         "base_url": args.base_url,
@@ -65,6 +70,8 @@ def main() -> int:
         "required_cache_roots": [value for value in args.required_cache_roots.split(",") if value],
         "worker_ssh": args.worker_ssh,
         "cache_scope": "head+worker" if args.worker_ssh else "head-only",
+        "prompt_token_source": "deterministic target prompt; exact with Q38_TOKENIZER_PATH, otherwise four-character estimate",
+        "shape_token_contracts": shape_token_contracts,
     }
     if not args.execute:
         print(json.dumps({"mode": "dry-run", "manifest": manifest}, indent=2, sort_keys=True))
@@ -91,8 +98,9 @@ def main() -> int:
                 worker_error = str(exc)
     records = []
     request_errors: list[dict[str, str | int]] = []
+    nonfinite_numeric_values = 0
     for shape in shapes:
-        prompt = ("warmup-shape=" + str(shape) + "\n") * max(1, shape // 16)
+        prompt, prompt_tokens, prompt_exact = _benchmark_prompt(shape)
         started = time.monotonic()
         try:
             response = request(
@@ -109,7 +117,15 @@ def main() -> int:
             request_errors.append(error)
             print(f"shape={shape} failed after {elapsed:.2f}s: {error['error']}", file=sys.stderr)
             break
-        records.append({"shape": shape, "elapsed_s": time.monotonic() - started, "usage": response.get("usage", {})})
+        records.append({
+            "shape": shape,
+            "prompt_tokens_requested": shape,
+            "prompt_tokens": prompt_tokens,
+            "prompt_token_count_exact": prompt_exact,
+            "elapsed_s": time.monotonic() - started,
+            "usage": response.get("usage", {}),
+        })
+        nonfinite_numeric_values += len(nonfinite_paths(response))
         print(f"shape={shape} elapsed={records[-1]['elapsed_s']:.2f}s")
     after_cache = snapshot(roots)
     cache_result = postcondition(
@@ -137,8 +153,9 @@ def main() -> int:
         "request_errors": request_errors,
         "cache_postcondition": cache_result,
         "worker_cache_postcondition": worker_result,
+        "nonfinite_numeric_values": nonfinite_numeric_values,
     }
-    passed = not request_errors and bool(cache_result["passed"]) and (worker_result is None or bool(worker_result.get("passed")))
+    passed = not request_errors and nonfinite_numeric_values == 0 and bool(cache_result["passed"]) and (worker_result is None or bool(worker_result.get("passed")))
     result["status"] = "pass" if passed else "fail"
     if args.output_dir:
         write_artifact(

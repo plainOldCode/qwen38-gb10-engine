@@ -18,7 +18,9 @@ automation slice described by M0–M5:
   retains exact-token-count provenance when a local tokenizer is available,
   and the release gate rejects estimate-only BANG evidence;
 * `runtime/q38_plugin.py` exposes explicit scheduler callbacks for state,
-  NEXTN verify, graph metadata, cache/timing/GPU telemetry, and raw IDs;
+  compacted-row ownership, NEXTN verify, graph metadata, cache/timing/GPU
+  telemetry, and raw IDs; fully rejected drafts return to the active target
+  lineage without becoming cache entries;
 * `evals/lifecycle_matrix.py`, `stream_smoke.py`, and `tool_call_smoke.py`
   cover the API/lifecycle/tool contracts without mutating a server by default;
 * `throughput_energy.py` records C1/C2/C4/C6 raw rows, provider metric deltas,
@@ -28,6 +30,10 @@ automation slice described by M0–M5:
 * compiler-cache warmup inventories Triton, FlashInfer, TileLang, CUTLASS, and
   Python-extension roots on both ranks, while runtime status distinguishes an
   API-reachable but unhealthy server from a ready server;
+* warmup and soak prompts carry an explicit token-budget contract, with the
+  soak covering native-256K, mixed context sizes, and the 40K→45K→50K cache
+  growth sequence;
+* all response/evidence harnesses count and reject non-finite numeric values;
 * `scripts/clock_guard.py`, `mtu_guard.py`, `nccl_report.py`, and
   `collect_artifacts.py` provide read-only paired-node evidence with
   redaction, strict source/runtime parity, and preserved failure artifacts;

@@ -28,7 +28,7 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from engine.q38_gb10.canary import RawTokenCanary
-from engine.q38_gb10.evidence import Metrics, observation_payload, sha256_text, write_artifact
+from engine.q38_gb10.evidence import Metrics, nonfinite_paths, observation_payload, sha256_text, write_artifact
 
 
 DEFAULT_MODEL = os.environ.get("Q38_SERVED_MODEL_NAME", "Qwen3.8-Flash-Next-NVFP4")
@@ -104,6 +104,27 @@ LIFECYCLE_VARIANTS = (
 _TOKENIZER_CACHE: dict[str, Any] = {}
 
 
+def _integer_token_list(value: Any) -> list[int] | None:
+    """Return a provider token list only when every element is a real int."""
+
+    if not isinstance(value, list) or any(isinstance(item, bool) or not isinstance(item, int) or item < 0 for item in value):
+        return None
+    return [int(item) for item in value]
+
+
+def _completion_tokens(payload: Mapping[str, Any]) -> int | None:
+    """Read the provider completion count from usage or SGLang meta_info."""
+
+    for container_name in ("usage", "meta_info"):
+        container = payload.get(container_name)
+        if not isinstance(container, Mapping):
+            continue
+        value = container.get("completion_tokens")
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return int(value)
+    return None
+
+
 def _token_count(text: str) -> tuple[int, bool]:
     """Return exact count when a local tokenizer is available, estimate otherwise."""
 
@@ -154,15 +175,15 @@ def _extract_token_ids(payload: Mapping[str, Any]) -> list[int]:
     """Accept provider extensions without assuming one non-standard wire shape."""
 
     for key in ("token_ids", "output_token_ids", "generated_token_ids"):
-        value = payload.get(key)
-        if isinstance(value, list) and all(isinstance(item, int) for item in value):
-            return [int(item) for item in value]
+        value = _integer_token_list(payload.get(key))
+        if value is not None:
+            return value
     top_meta = payload.get("meta_info")
     if isinstance(top_meta, dict):
         for key in ("output_ids", "token_ids", "generated_token_ids"):
-            value = top_meta.get(key)
-            if isinstance(value, list) and all(isinstance(item, int) for item in value):
-                return [int(item) for item in value]
+            value = _integer_token_list(top_meta.get(key))
+            if value is not None:
+                return value
     ids: list[int] = []
     for choice in payload.get("choices", []) if isinstance(payload.get("choices"), list) else []:
         if not isinstance(choice, dict):
@@ -170,21 +191,22 @@ def _extract_token_ids(payload: Mapping[str, Any]) -> list[int]:
         logprobs = choice.get("logprobs")
         direct_ids_found = False
         for key in ("token_ids", "output_ids"):
-            value = choice.get(key)
-            if isinstance(value, list) and all(isinstance(item, int) for item in value):
-                ids.extend(int(item) for item in value)
+            value = _integer_token_list(choice.get(key))
+            if value is not None:
+                ids.extend(value)
                 direct_ids_found = True
         meta_info = choice.get("meta_info")
         if not direct_ids_found and isinstance(meta_info, dict):
             value = meta_info.get("output_ids", meta_info.get("token_ids"))
-            if isinstance(value, list) and all(isinstance(item, int) for item in value):
-                ids.extend(int(item) for item in value)
+            value = _integer_token_list(value)
+            if value is not None:
+                ids.extend(value)
         if isinstance(logprobs, dict):
             for item in logprobs.get("content", []) if isinstance(logprobs.get("content"), list) else []:
                 if isinstance(item, dict):
                     token_id = item.get("token_id", item.get("id"))
-                    if isinstance(token_id, int):
-                        ids.append(token_id)
+                    if isinstance(token_id, int) and not isinstance(token_id, bool) and token_id >= 0:
+                        ids.append(int(token_id))
     return ids
 
 
@@ -223,6 +245,21 @@ def _response_evidence(payload: Mapping[str, Any]) -> dict[str, Any]:
         if "output_ids" in evidence["meta_info"]:
             evidence["meta_info"]["output_ids"] = output_ids
     return evidence
+
+
+def _response_token_count_exact(response: Mapping[str, Any]) -> bool:
+    """Require provider usage and raw generated IDs to describe the same output."""
+
+    token_ids = response.get("token_ids")
+    completion_tokens = response.get("completion_tokens")
+    return (
+        isinstance(token_ids, list)
+        and all(isinstance(token, int) and not isinstance(token, bool) and token >= 0 for token in token_ids)
+        and isinstance(completion_tokens, int)
+        and not isinstance(completion_tokens, bool)
+        and completion_tokens >= 0
+        and len(token_ids) == completion_tokens
+    )
 
 
 class OpenAIStreamClient:
@@ -286,10 +323,12 @@ class OpenAIStreamClient:
         chunks = 0
         finish_reason = None
         completion_tokens = None
+        nonfinite_numeric_values = 0
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 if self.raw_token_probe:
                     payload = json.loads(response.read().decode("utf-8", errors="replace"))
+                    nonfinite_numeric_values = len(nonfinite_paths(payload))
                     chunks = 1
                     token_ids.extend(_extract_token_ids(payload))
                     choices = payload.get("choices", []) if isinstance(payload, dict) else []
@@ -301,19 +340,16 @@ class OpenAIStreamClient:
                             if isinstance(message.get("reasoning_content"), str):
                                 reasoning_parts.append(message["reasoning_content"])
                         finish_reason = choices[0].get("finish_reason")
-                    usage = payload.get("usage") if isinstance(payload, dict) else None
-                    if isinstance(usage, dict):
-                        completion_tokens = usage.get("completion_tokens")
+                    completion_tokens = _completion_tokens(payload if isinstance(payload, dict) else {})
                     response_evidence = _response_evidence(payload if isinstance(payload, dict) else {})
                 else:
                     response_evidence = {}
                     chunks_iter = _iter_sse(response)
                     for chunk in chunks_iter:
                         chunks += 1
+                        nonfinite_numeric_values += len(nonfinite_paths(chunk))
                         token_ids.extend(_extract_token_ids(chunk))
-                        usage = chunk.get("usage") if isinstance(chunk, dict) else None
-                        if isinstance(usage, dict):
-                            completion_tokens = usage.get("completion_tokens")
+                        completion_tokens = _completion_tokens(chunk if isinstance(chunk, dict) else {})
                         for choice in chunk.get("choices", []) if isinstance(chunk.get("choices"), list) else []:
                             if not isinstance(choice, dict):
                                 continue
@@ -337,6 +373,7 @@ class OpenAIStreamClient:
             "finish_reason": finish_reason,
             "completion_tokens": completion_tokens,
             "response_evidence": response_evidence,
+            "nonfinite_numeric_values": nonfinite_numeric_values,
             "elapsed_s": elapsed,
         }
 
@@ -370,6 +407,8 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
     canary = RawTokenCanary(zero_token_id=0)
     metrics = Metrics()
     raw_token_ids_observable = False
+    response_token_count_exact = True
+    nonfinite_numeric_values = 0
     completed_cycles = 0
 
     def write_summary(status: str) -> None:
@@ -385,6 +424,10 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
                 "metrics": metrics.snapshot(),
                 "detections": canary.detections,
                 "raw_token_ids_observable": raw_token_ids_observable,
+                "token_count_exact": bool(manifest.get("token_count_exact")) and response_token_count_exact,
+                "prompt_token_count_exact": manifest.get("token_count_exact"),
+                "response_token_count_exact": response_token_count_exact,
+                "nonfinite_numeric_values": nonfinite_numeric_values,
                 "status": status,
                 "correctness_interpretation": "raw-token gate is unobservable" if not raw_token_ids_observable else "raw-token gate observed",
             },
@@ -426,6 +469,8 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
                     return 1
                 responses[label] = response
                 raw_token_ids_observable = raw_token_ids_observable or bool(response.get("token_ids"))
+                response_token_count_exact = response_token_count_exact and _response_token_count_exact(response)
+                nonfinite_numeric_values += int(response.get("nonfinite_numeric_values", 0) or 0)
                 observation = canary.observe(
                     f"bang-001:{cycle}:{label}",
                     response.get("token_ids", ()),
@@ -460,6 +505,8 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
             return 1
         responses["c1-after"] = c1_after
         raw_token_ids_observable = raw_token_ids_observable or bool(c1_after.get("token_ids"))
+        response_token_count_exact = response_token_count_exact and _response_token_count_exact(c1_after)
+        nonfinite_numeric_values += int(c1_after.get("nonfinite_numeric_values", 0) or 0)
         observation = canary.observe(
             f"bang-001:{cycle}:c1-after",
             c1_after.get("token_ids", ()),
@@ -488,10 +535,17 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
                 },
             )
         print(f"cycle={cycle + 1}/{workload.cycles} elapsed={metrics.samples['cycle_elapsed_s'][-1]:.2f}s")
+    exact = bool(manifest.get("token_count_exact")) and response_token_count_exact
     if output_dir:
-        write_summary("pass" if raw_token_ids_observable and canary.detections == 0 else "unobservable")
+        write_summary("pass" if raw_token_ids_observable and canary.detections == 0 and exact and nonfinite_numeric_values == 0 else "unobservable")
     if not raw_token_ids_observable:
         print("warning: endpoint exposed no raw token IDs; zero detections are not a correctness pass", file=sys.stderr)
+        return 2
+    if not exact:
+        print("warning: prompt or provider output token counts are not exact; correctness gate remains closed", file=sys.stderr)
+        return 2
+    if nonfinite_numeric_values:
+        print("warning: provider evidence contained NaN/Inf values; correctness gate remains closed", file=sys.stderr)
         return 2
     return 0
 

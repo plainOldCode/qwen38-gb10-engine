@@ -10,6 +10,7 @@ is explicitly set by an operator during a local experiment.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field, replace
 from importlib.resources import files as resource_files
@@ -105,43 +106,111 @@ class EngineProfile:
 
         return self.state_slot_capacity if self.state_slot_capacity is not None else self.max_running_requests
 
+    @property
+    def effective_cuda_graph_buckets(self) -> tuple[int, ...]:
+        """Return graph buckets covering the configured admission ceiling.
+
+        The vendor recipe starts with a memory-safe ladder through 16 and
+        extends it at 20/24/28/... when ``max_running_requests`` is larger.
+        Keeping that extension in the typed profile prevents C17+ requests
+        from silently falling back to eager decode in the production arm.
+        """
+
+        if not self.decode_graph:
+            return ()
+        buckets = list(dict.fromkeys(int(value) for value in self.cuda_graph_bs_decode if int(value) > 0))
+        top = max(buckets, default=0)
+        for candidate in (20, 24, 28, 32, 40, 48):
+            if top < candidate < self.max_running_requests:
+                buckets.append(candidate)
+        if self.max_running_requests > top:
+            buckets.append(self.max_running_requests)
+        return tuple(dict.fromkeys(sorted(buckets)))
+
     def validate(self) -> "EngineProfile":
-        if not self.name:
+        if not isinstance(self.name, str) or not self.name:
             raise ProfileError("profile name must not be empty")
+        for field_name in ("description", "image", "model_id", "model_path", "served_model_name"):
+            if not isinstance(getattr(self, field_name), str) or not getattr(self, field_name):
+                raise ProfileError(f"{field_name} must be a non-empty string")
+        if not isinstance(self.metadata, Mapping):
+            raise ProfileError("metadata must be an object")
+        if isinstance(self.context_length, bool) or not isinstance(self.context_length, int):
+            raise ProfileError("context_length must be an integer")
         if self.context_length < 1 or self.context_length > 1_048_576:
             raise ProfileError("context_length must be in [1, 1048576]")
         if self.context_length > NATIVE_CONTEXT and not self.metadata.get("allow_yarn", False):
             raise ProfileError(
                 f"{self.name}: context above native {NATIVE_CONTEXT} requires allow_yarn metadata"
             )
-        if not 0.1 <= self.mem_fraction_static <= 0.99:
+        if not isinstance(self.mem_fraction_static, (int, float)) or isinstance(self.mem_fraction_static, bool) or not math.isfinite(float(self.mem_fraction_static)) or not 0.1 <= self.mem_fraction_static <= 0.99:
             raise ProfileError("mem_fraction_static must be in [0.1, 0.99]")
-        if self.max_running_requests < 1:
+        if isinstance(self.chunked_prefill_size, bool) or not isinstance(self.chunked_prefill_size, int) or self.chunked_prefill_size < 1:
+            raise ProfileError("chunked_prefill_size must be positive")
+        if isinstance(self.max_running_requests, bool) or not isinstance(self.max_running_requests, int) or self.max_running_requests < 1:
             raise ProfileError("max_running_requests must be positive")
-        if self.state_slot_capacity is not None and not 1 <= self.state_slot_capacity <= self.max_running_requests:
+        if self.state_slot_capacity is not None and (
+            isinstance(self.state_slot_capacity, bool)
+            or not isinstance(self.state_slot_capacity, int)
+            or not 1 <= self.state_slot_capacity <= self.max_running_requests
+        ):
             raise ProfileError("state_slot_capacity must be in [1, max_running_requests]")
-        if self.nnodes != 2 or self.tp_size != 2:
+        if (
+            isinstance(self.nnodes, bool)
+            or not isinstance(self.nnodes, int)
+            or isinstance(self.tp_size, bool)
+            or not isinstance(self.tp_size, int)
+            or self.nnodes != 2
+            or self.tp_size != 2
+        ):
             raise ProfileError("the first engine release is fixed to TP=2 across two nodes")
-        if self.gpu_clock_mhz != 2000:
+        if isinstance(self.gpu_clock_mhz, bool) or not isinstance(self.gpu_clock_mhz, int) or self.gpu_clock_mhz != 2000:
             raise ProfileError("all comparison profiles must keep the intentional 2000 MHz cap")
         if self.target_kv_cache not in {"fp8_e4m3", "bf16", "nvfp4"}:
             raise ProfileError(f"unsupported target KV format: {self.target_kv_cache}")
         if self.draft_kv_cache not in {"fp8_e4m3", "bf16", "nvfp4"}:
             raise ProfileError(f"unsupported draft KV format: {self.draft_kv_cache}")
-        if self.target_kv_cache == "nvfp4" and not self.is_experimental:
+        if self.speculative_attention_mode not in {"prefill", "decode"}:
+            raise ProfileError("speculative_attention_mode must be prefill or decode")
+        if isinstance(self.mamba_track_interval, bool) or not isinstance(self.mamba_track_interval, int) or self.mamba_track_interval < 1:
+            raise ProfileError("mamba_track_interval must be positive")
+        if self.mamba_full_memory_ratio is not None and (
+            not math.isfinite(float(self.mamba_full_memory_ratio))
+            or not 0.0 < float(self.mamba_full_memory_ratio) <= 1.0
+        ):
+            raise ProfileError("mamba_full_memory_ratio must be in (0, 1]")
+        if self.mamba_radix_cache_strategy not in {"auto", "no_buffer", "extra_buffer", "extra_buffer_lazy"}:
+            raise ProfileError("unsupported mamba_radix_cache_strategy")
+        if self.target_kv_cache == "nvfp4" and self.name != "a6-nvfp4-kv-experimental":
             raise ProfileError("NVFP4 KV is quarantined and may only be used by A6")
-        if self.speculative_num_steps < 1 or self.speculative_num_draft_tokens < 1:
+        if self.name == "a6-nvfp4-kv-experimental" and self.target_kv_cache != "nvfp4":
+            raise ProfileError("A6 is reserved for the quarantined NVFP4 KV experiment")
+        if isinstance(self.speculative_num_steps, bool) or not isinstance(self.speculative_num_steps, int) or isinstance(self.speculative_num_draft_tokens, bool) or not isinstance(self.speculative_num_draft_tokens, int) or self.speculative_num_steps < 1 or self.speculative_num_draft_tokens < 1:
             raise ProfileError("speculative step/token counts must be positive")
-        if self.speculative_eagle_topk != 1:
+        if isinstance(self.speculative_eagle_topk, bool) or not isinstance(self.speculative_eagle_topk, int) or self.speculative_eagle_topk != 1:
             raise ProfileError("Qwen NEXTN production path currently supports eagle topk=1")
         for name, value in (
             ("speculative_accept_threshold_single", self.speculative_accept_threshold_single),
             ("speculative_accept_threshold_acc", self.speculative_accept_threshold_acc),
         ):
-            if not 0.0 <= value <= 1.0:
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(float(value)) or not 0.0 <= value <= 1.0:
                 raise ProfileError(f"{name} must be in [0, 1]")
         if self.speculative and self.speculative_num_draft_tokens < self.speculative_num_steps:
             raise ProfileError("draft token capacity must cover speculative steps")
+        try:
+            graph_buckets = tuple(
+                value if isinstance(value, int) and not isinstance(value, bool) else int(value)
+                for value in self.cuda_graph_bs_decode
+            )
+        except (TypeError, ValueError) as exc:
+            raise ProfileError("cuda_graph_bs_decode must contain integers") from exc
+        if any(isinstance(value, bool) or not isinstance(value, int) for value in self.cuda_graph_bs_decode):
+            raise ProfileError("cuda_graph_bs_decode must contain integers")
+        if any(value < 1 for value in graph_buckets) or len(set(graph_buckets)) != len(graph_buckets):
+            raise ProfileError("cuda_graph_bs_decode must contain unique positive buckets")
+        if tuple(sorted(graph_buckets)) != graph_buckets:
+            raise ProfileError("cuda_graph_bs_decode must be sorted")
+        object.__setattr__(self, "cuda_graph_bs_decode", graph_buckets)
         if not self.decode_graph and self.cuda_graph_bs_decode:
             # Keeping the bucket list in a graph-off profile is harmless but
             # makes normalized output misleading and hides accidental enables.
@@ -183,7 +252,7 @@ class EngineProfile:
             "mamba_radix_cache_strategy": self.mamba_radix_cache_strategy if self.radix_reuse else "disabled",
             "mamba_track_interval": self.mamba_track_interval,
             "mamba_full_memory_ratio": self.mamba_full_memory_ratio,
-            "cuda_graph_bs_decode": list(self.cuda_graph_bs_decode),
+            "cuda_graph_bs_decode": list(self.effective_cuda_graph_buckets),
             "allow_auto_truncate": self.allow_auto_truncate,
             "enable_metrics": self.enable_metrics,
             "enable_cache_report": self.enable_cache_report,
@@ -259,7 +328,7 @@ class EngineProfile:
         if self.mamba_full_memory_ratio is not None:
             args += ["--mamba-full-memory-ratio", str(self.mamba_full_memory_ratio)]
         if self.decode_graph:
-            args += ["--cuda-graph-bs-decode", *map(str, self.cuda_graph_bs_decode)]
+            args += ["--cuda-graph-bs-decode", *map(str, self.effective_cuda_graph_buckets)]
         else:
             args += ["--cuda-graph-backend-decode=disabled"]
         if self.allow_auto_truncate:
@@ -275,10 +344,24 @@ def _coerce(raw: Mapping[str, Any], *, profile_dir: Path) -> EngineProfile:
         raise ProfileError(f"unknown profile keys: {', '.join(sorted(unknown))}")
     values = dict(raw)
     default_graph_buckets = EngineProfile.__dataclass_fields__["cuda_graph_bs_decode"].default
-    values["cuda_graph_bs_decode"] = tuple(
-        int(x) for x in values.get("cuda_graph_bs_decode", default_graph_buckets)
-    )
-    values["extra_args"] = tuple(str(x) for x in values.get("extra_args", ()))
+    raw_graph_buckets = values.get("cuda_graph_bs_decode", default_graph_buckets)
+    if raw_graph_buckets is None:
+        raw_graph_buckets = default_graph_buckets
+    try:
+        values["cuda_graph_bs_decode"] = tuple(int(x) for x in raw_graph_buckets)
+    except (TypeError, ValueError) as exc:
+        raise ProfileError("cuda_graph_bs_decode must contain integers") from exc
+    raw_extra_args = values.get("extra_args", ())
+    if raw_extra_args is None:
+        raw_extra_args = ()
+    if isinstance(raw_extra_args, (str, bytes)):
+        raise ProfileError("extra_args must be a sequence of strings")
+    try:
+        values["extra_args"] = tuple(str(x) for x in raw_extra_args)
+    except TypeError as exc:
+        raise ProfileError("extra_args must be a sequence of strings") from exc
+    if values.get("metadata") is None:
+        values["metadata"] = {}
     values.setdefault("model_path", "/root/.cache/huggingface/hub/models--RadixArk--Qwen3.8-Flash-Next-NVFP4/snapshots/7b719225242aacd3dbd3f9407468c2ee9a9d2594")
     # Environment deployment overrides are applied only by ``resolve_profile``;
     # loading a versioned JSON profile must remain deterministic.
@@ -327,10 +410,13 @@ def resolve_profile(name: str, *, profile_dir: Path | str | None = None, environ
     }
     overrides = {key: value for key, value in overrides.items() if value}
     if env.get("Q38_ALLOW_PROFILE_OVERRIDE") == "1":
-        if "Q38_CONTEXT_LENGTH" in env:
-            overrides["context_length"] = int(env["Q38_CONTEXT_LENGTH"])
-        if "Q38_MAX_RUNNING_REQUESTS" in env:
-            overrides["max_running_requests"] = int(env["Q38_MAX_RUNNING_REQUESTS"])
+        for env_name, field_name in (("Q38_CONTEXT_LENGTH", "context_length"), ("Q38_MAX_RUNNING_REQUESTS", "max_running_requests")):
+            if env_name not in env:
+                continue
+            try:
+                overrides[field_name] = int(env[env_name])
+            except (TypeError, ValueError) as exc:
+                raise ProfileError(f"{env_name} must be an integer") from exc
     return replace(profile, **overrides).validate()
 
 

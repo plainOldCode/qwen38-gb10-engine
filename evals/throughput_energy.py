@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import sys
 import subprocess
@@ -26,7 +27,7 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine.q38_gb10.evidence import write_artifact
+from engine.q38_gb10.evidence import nonfinite_paths, write_artifact
 from engine.q38_gb10.hardware import parse_nvidia_smi_csv
 from engine.q38_gb10.metrics import (
     AcceptanceSample,
@@ -37,7 +38,58 @@ from engine.q38_gb10.metrics import (
     prometheus_delta,
     summarize_trials,
 )
-from evals.bang_loop_repro import _token_count
+from evals.bang_loop_repro import _completion_tokens, _token_count
+
+
+def _benchmark_prompt(target_tokens: int) -> tuple[str, int, bool]:
+    """Build one deterministic prompt with the requested token budget.
+
+    A local tokenizer is used when ``Q38_TOKENIZER_PATH`` is configured.  The
+    repeated single-word body makes the target reachable without embedding
+    private data; on hosts without a tokenizer we still construct exactly the
+    character-ratio estimate used by the manifest and mark it non-exact.
+    """
+
+    if target_tokens < 1:
+        raise ValueError("target_tokens must be positive")
+    # Keep a short prefix for tiny control requests so the four-character
+    # fallback can represent a one-token prompt as well.
+    prefix = "benchmark token=" if target_tokens >= 8 else "b="
+    if os.environ.get("Q38_TOKENIZER_PATH"):
+        # Most Qwen tokenizers encode the repeated ``x `` unit as one token.
+        # Locate the target with logarithmic probes, then search only a small
+        # neighborhood.  This keeps the 16K warmup shape practical while
+        # remaining bounded for a tokenizer with unusual merges.
+        prefix_count, tokenizer_available = _token_count(prefix)
+        if tokenizer_available:
+            counts: dict[int, int] = {0: prefix_count}
+
+            def count_for(units: int) -> int:
+                if units not in counts:
+                    counts[units] = _token_count(prefix + ("x " * units))[0]
+                return counts[units]
+
+            high = max(1, target_tokens * 2)
+            while count_for(high) < target_tokens and high < target_tokens * 16 + 1024:
+                high *= 2
+            low = 0
+            while low <= high:
+                middle = (low + high) // 2
+                if count_for(middle) < target_tokens:
+                    low = middle + 1
+                else:
+                    high = middle - 1
+            first_at_or_above = low
+            for units in range(max(0, first_at_or_above - 64), first_at_or_above + 65):
+                count = count_for(units)
+                if count == target_tokens:
+                    return prefix + ("x " * units), count, True
+    # The fallback is intentionally sized to the estimate's four characters
+    # per token, rather than pretending that a character count is exact.
+    desired_chars = max(len(prefix) + 1, target_tokens * 4)
+    body_chars = desired_chars - len(prefix)
+    prompt = prefix + (("x " * ((body_chars + 1) // 2))[:body_chars])
+    return prompt, target_tokens, False
 
 
 def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key: str | None) -> dict[str, Any]:
@@ -60,6 +112,7 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
     last_generated = None
     output = 0
     completion_tokens = None
+    nonfinite_numeric_values = 0
     with urllib.request.urlopen(request, timeout=600) as response:
         for line in response:
             if not line.startswith(b"data:"):
@@ -71,9 +124,10 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
                 chunk = json.loads(data)
             except json.JSONDecodeError:
                 continue
-            usage = chunk.get("usage")
-            if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), int):
-                completion_tokens = int(usage["completion_tokens"])
+            nonfinite_numeric_values += len(nonfinite_paths(chunk))
+            observed_completion_tokens = _completion_tokens(chunk)
+            if observed_completion_tokens is not None:
+                completion_tokens = observed_completion_tokens
             for choice in chunk.get("choices", []):
                 delta = choice.get("delta", {})
                 content = delta.get("content", "") or ""
@@ -98,6 +152,7 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
         "inter_token_latency_s": itl,
         "output_chars": output,
         "completion_tokens": completion_tokens,
+        "nonfinite_numeric_values": nonfinite_numeric_values,
         "error": None,
     }
 
@@ -161,14 +216,45 @@ def _metrics_url(base_url: str) -> str:
 
 
 def _metrics_sample(base_url: str, api_key: str | None) -> tuple[dict[str, float], str | None]:
+    """Backward-compatible metrics probe returning parsed finite scalars."""
+
+    values, error, _nonfinite = _metrics_sample_detailed(base_url, api_key)
+    return values, error
+
+
+_PROM_NONFINITE_RE = re.compile(r"^[+-]?(?:nan|inf|infinity)$", re.IGNORECASE)
+
+
+def _count_nonfinite_prometheus(text: str) -> int:
+    """Count non-finite scalar samples before the parser drops them."""
+
+    count = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        fields = stripped.split()
+        # Prometheus samples are ``metric{labels} value [timestamp]``.  Label
+        # values are contained in the first field, so field 1 is the value.
+        if len(fields) >= 2 and _PROM_NONFINITE_RE.fullmatch(fields[1]):
+            count += 1
+    return count
+
+
+def _metrics_sample_detailed(base_url: str, api_key: str | None) -> tuple[dict[str, float], str | None, int]:
+    """Fetch metrics while retaining a finite-value audit count."""
+
     request = urllib.request.Request(_metrics_url(base_url), method="GET")
     if api_key:
         request.add_header("Authorization", f"Bearer {api_key}")
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
-            return parse_prometheus(response.read().decode("utf-8", errors="replace")), None
+            text = response.read().decode("utf-8", errors="replace")
+            nonfinite = _count_nonfinite_prometheus(text)
+            error = f"metrics endpoint exposed {nonfinite} non-finite sample(s)" if nonfinite else None
+            return parse_prometheus(text), error, nonfinite
     except (OSError, urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as exc:
-        return {}, f"{type(exc).__name__}: {exc}"
+        return {}, f"{type(exc).__name__}: {exc}", 0
 
 
 def _hardware_preflight(worker_ssh: str | None) -> dict[str, Any]:
@@ -239,7 +325,7 @@ def main() -> int:
         "seed": 20260829,
         "concurrencies": concurrencies,
         "trials": args.trials,
-        "prompt_token_source": "Q38_TOKENIZER_PATH when available, otherwise tokenizer-independent estimate",
+        "prompt_token_source": "deterministic target prompt; exact with Q38_TOKENIZER_PATH, otherwise four-character estimate",
         "metrics_endpoint": _metrics_url(args.base_url),
         "worker_ssh": args.worker_ssh,
         "power_scope": "head+worker" if args.worker_ssh else "head-only",
@@ -252,6 +338,8 @@ def main() -> int:
     metric_deltas: list[dict[str, float]] = []
     metric_errors: list[str] = []
     gpu_telemetry: list[dict[str, Any]] = []
+    nonfinite_numeric_values = 0
+    metrics_nonfinite_total = 0
     api_key = args.api_key or os.environ.get("Q38_API_KEY")
     hardware_preflight = None
     if not args.skip_hardware_preflight:
@@ -263,12 +351,13 @@ def main() -> int:
             else:
                 print(json.dumps(result, indent=2, sort_keys=True, default=str))
             return 2
+    prompt, prompt_tokens_one, prompt_exact = _benchmark_prompt(args.input_tokens)
     for concurrency in concurrencies:
         for trial_number in range(args.trials):
-            prompt = ("benchmark token=" + "x " * max(1, args.input_tokens // 2))[: args.input_tokens * 4]
-            prompt_tokens_one, prompt_exact = _token_count(prompt)
             power_before, telemetry_before = _telemetry_sample(args.worker_ssh)
-            metrics_before, metrics_error = _metrics_sample(args.base_url, api_key)
+            metrics_before, metrics_error, metrics_nonfinite = _metrics_sample_detailed(args.base_url, api_key)
+            nonfinite_numeric_values += metrics_nonfinite
+            metrics_nonfinite_total += metrics_nonfinite
             if metrics_error:
                 metric_errors.append(metrics_error)
             started = time.monotonic()
@@ -287,9 +376,11 @@ def main() -> int:
                             "prompt_elapsed_s": None,
                             "inter_token_latency_s": None,
                             "completion_tokens": None,
+                            "nonfinite_numeric_values": 0,
                             "per_stream_tok_s": None,
                             "error": f"{type(exc).__name__}: {exc}",
                         })
+                    nonfinite_numeric_values += int(responses[-1].get("nonfinite_numeric_values", 0) or 0)
             elapsed = time.monotonic() - started
             power_after, telemetry_after = _telemetry_sample(args.worker_ssh)
             gpu_telemetry.append({
@@ -298,7 +389,9 @@ def main() -> int:
                 "before": telemetry_before,
                 "after": telemetry_after,
             })
-            metrics_after, metrics_error = _metrics_sample(args.base_url, api_key)
+            metrics_after, metrics_error, metrics_nonfinite = _metrics_sample_detailed(args.base_url, api_key)
+            nonfinite_numeric_values += metrics_nonfinite
+            metrics_nonfinite_total += metrics_nonfinite
             if metrics_error:
                 metric_errors.append(metrics_error)
             provider_delta = prometheus_delta(metrics_before, metrics_after)
@@ -365,6 +458,11 @@ def main() -> int:
             )
     result = {
         "protocol": protocol,
+        "prompt": {
+            "token_count": prompt_tokens_one,
+            "token_count_exact": prompt_exact,
+            "length_chars": len(prompt),
+        },
         "hardware_preflight": hardware_preflight,
         "trials": [
             asdict(trial)
@@ -386,14 +484,25 @@ def main() -> int:
             "deltas": metric_deltas,
             "errors": metric_errors,
             "observed": bool(metric_deltas and any(metric_deltas)),
+            "nonfinite_numeric_values": metrics_nonfinite_total,
         },
+        "nonfinite_numeric_values": nonfinite_numeric_values,
         "gpu_telemetry": gpu_telemetry,
     }
+    result["status"] = (
+        "pass"
+        if rows
+        and prompt_exact
+        and not metric_errors
+        and nonfinite_numeric_values == 0
+        and all(trial.errors == 0 and trial.token_count_exact for trial in rows)
+        else "fail"
+    )
     if args.output_dir:
         write_artifact(args.output_dir, "throughput-energy.json", result)
     else:
         print(json.dumps(result, indent=2, sort_keys=True, default=str))
-    return 0
+    return 0 if result["status"] == "pass" else 1
 
 
 if __name__ == "__main__":

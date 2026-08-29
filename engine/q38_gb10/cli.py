@@ -61,6 +61,11 @@ def _profile(args: argparse.Namespace):
 
 def cmd_serve(args: argparse.Namespace) -> int:
     profile = _profile(args)
+    if not args.dry_run:
+        # Make the immutable isolation dimensions auditable before any
+        # process/container is started; this is intentionally redacted and
+        # contains no API key or other secret.
+        _json_print({"resolved_profile": profile.normalized(redact=True), "mode": "direct" if args.direct else "reference"})
     if args.direct:
         option_values = {
             key: value

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from kernels.sm121.reference import QSAFixture, validate_qsa_metadata
+from kernels.sm121.reference import QSAFixture, validate_qsa_layout, validate_qsa_metadata
 
 
 class QSAContractTests(unittest.TestCase):
@@ -44,6 +44,23 @@ class QSAContractTests(unittest.TestCase):
             self.assertIs(fixture.validate(), fixture)
         with self.assertRaises(ValueError):
             QSAFixture("unknown", 1, 1, 1, 1, (0, 1)).validate()
+
+    def test_layout_contract_covers_page_tracking_alignment_and_kv_format(self):
+        layout = validate_qsa_layout(
+            context_length=128,
+            page_size=64,
+            tracking_interval=64,
+            pointer_alignment_bytes=32,
+            kv_format="fp8_e4m3",
+            capture_bucket=4,
+            live_batch_size=2,
+        )
+        self.assertTrue(layout["at_page_boundary"])
+        self.assertTrue(layout["at_tracking_boundary"])
+        with self.assertRaises(ValueError):
+            validate_qsa_layout(context_length=129, pointer_alignment_bytes=8)
+        with self.assertRaises(ValueError):
+            validate_qsa_layout(context_length=129, kv_format="int4")
 
 
 if __name__ == "__main__":

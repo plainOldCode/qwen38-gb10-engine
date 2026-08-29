@@ -46,6 +46,13 @@ class GraphTests(unittest.TestCase):
             store.check_replay(capture_bucket=2, expected_state_epoch=2, metadata_version=metadata.metadata_version)
         self.assertEqual(store.fallback_count(), 1)
 
+    def test_live_rows_cannot_use_padding_sentinel(self):
+        store = GraphMetadataStore()
+        with self.assertRaises(GraphMetadataMismatch):
+            store.publish(capture_bucket=2, live_batch_size=1, state_epoch=1, request_slots=[-1])
+        with self.assertRaises(GraphMetadataMismatch):
+            store.publish(capture_bucket=2, live_batch_size=1, state_epoch=1, qsa_cu_seqlens=[-1, 1])
+
 
 if __name__ == "__main__":
     unittest.main()

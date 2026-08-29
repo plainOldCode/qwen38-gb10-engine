@@ -35,6 +35,13 @@ class CanaryTests(unittest.TestCase):
         self.assertEqual(observation.token_ids, (5, 6))
         self.assertEqual(observation.metadata["prompt_length"], 1)
 
+    def test_malformed_token_ids_fail_closed(self):
+        canary = RawTokenCanary()
+        with self.assertRaises(ValueError):
+            canary.observe("r1", [True, 2])
+        with self.assertRaises(ValueError):
+            canary.observe("r1", [-1])
+
 
 if __name__ == "__main__":
     unittest.main()

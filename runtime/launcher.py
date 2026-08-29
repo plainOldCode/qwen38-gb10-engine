@@ -83,7 +83,7 @@ def reference_environment(profile: EngineProfile, *, host: str, port: int, dist_
         "SPEC_ACCEPT_THRESHOLD_ACC": str(profile.speculative_accept_threshold_acc),
         "SPEC_USE_REJECTION_SAMPLING": "1" if profile.speculative_rejection_sampling else "0",
         "ENABLE_DECODE_GRAPHS": "1" if profile.decode_graph else "0",
-        "CUDA_GRAPH_BS": " ".join(str(value) for value in profile.cuda_graph_bs_decode),
+        "CUDA_GRAPH_BS": " ".join(str(value) for value in profile.effective_cuda_graph_buckets),
         "MAMBA_RADIX_CACHE_STRATEGY": profile.mamba_radix_cache_strategy if profile.radix_reuse else "no_buffer",
         "MAMBA_SSM_DTYPE": profile.mamba_ssm_dtype,
         "MAMBA_TRACK_INTERVAL": str(profile.mamba_track_interval),

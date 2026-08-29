@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+import json
 from unittest.mock import patch
 
 from engine.q38_gb10.errors import StateError
@@ -33,6 +34,11 @@ class RuntimeAdapterTests(unittest.TestCase):
         runtime.observe_raw_tokens("r1", [4, 8])
         runtime.observe_raw_tokens("r1", [7, 0, 9])
         self.assertEqual(runtime.snapshot()["canary"]["first_divergence"]["first_zero_index"], 1)
+
+    def test_snapshot_graph_payload_is_json_safe(self):
+        runtime = EngineRuntime(state_capacity=1)
+        runtime.publish_graph_metadata(capture_bucket=2, live_batch_size=0, state_epoch=1)
+        json.dumps(runtime.snapshot())
 
     def test_acceptance_counters_preserve_fractional_provider_values(self):
         runtime = EngineRuntime(state_capacity=1)

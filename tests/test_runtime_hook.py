@@ -51,6 +51,15 @@ class RuntimeHookTests(unittest.TestCase):
         with self.assertRaises(StateError):
             hook.graph_replay(capture_bucket=2, state_epoch=8, metadata_version=metadata["metadata_version"])
 
+    def test_compacted_rows_resolve_to_stable_slots(self):
+        hook = Q38RuntimeHook(HookConfig(profile="test", state_capacity=2))
+        first = hook.request_start("r1", prefix=[1], prefix_length=1)
+        second = hook.request_start("r2", prefix=[2], prefix_length=1)
+        mapping = hook.compacted_row_map(["r2", "r1"])
+        self.assertEqual(mapping["slot_ids"], [second.slot_id, first.slot_id])
+        with self.assertRaises(StateError):
+            hook.compacted_row_map(["r1", "r1"])
+
     def test_attach_only_adds_namespaced_owner_attribute(self):
         owner = object()
         hook = Q38RuntimeHook(HookConfig(profile="test", state_capacity=1))
@@ -76,6 +85,20 @@ class RuntimeHookTests(unittest.TestCase):
         profile = load_profile("a5-production-fp8")
         hook = Q38RuntimeHook.from_profile(profile, state_capacity=3)
         self.assertEqual(hook.runtime.state.capacity, 3)
+
+    def test_zero_speculative_acceptance_returns_to_active_target_state(self):
+        hook = Q38RuntimeHook(HookConfig(profile="test", state_capacity=1))
+        hook.request_start("r1", prefix=[1], prefix_length=1)
+        hook.draft_stage("r1", [2, 3], step=1)
+        state = hook.target_verify(
+            "r1",
+            accepted_length=0,
+            resulting_prefix=[1],
+            resulting_prefix_length=1,
+            drafted_tokens=2,
+        )
+        self.assertEqual(state["lifecycle"], "active")
+        self.assertEqual(hook.snapshot()["metrics"]["counters"]["speculative_drafted_tokens"], 2)
 
 
 if __name__ == "__main__":

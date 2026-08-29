@@ -20,7 +20,7 @@
       "id": "001-qsa-varlen-kernel",
       "kind": "assert",
       "target": "python/sglang/srt/layers/attention/qsa/sm121_varlen.py",
-      "expected_sha256": "",
+      "expected_sha256": "cccb29e4e831c3ccb89da67814bd2f1f40984590f486a672b9c335bcd5c96a2a",
       "anchors": [
         "def qsa_sm121_varlen_attention",
         "_qsa_one_query_varlen_kernel",
@@ -35,7 +35,7 @@
       "id": "002-runtime-raw-token-boundary",
       "kind": "assert",
       "target": "python/sglang/srt/server_args.py",
-      "expected_sha256": "",
+      "expected_sha256": "614ce818ab2476fc530337e2c2f3238d5c2c6737fa5bb16df36aa42e51a2e930",
       "anchors": [
         "enable_metrics",
         "enable_cache_report",

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from engine.q38_gb10.profiles import PROFILES, load_profile, resolve_profile
+from engine.q38_gb10.errors import ProfileError
 
 
 class ProfileTests(unittest.TestCase):
@@ -31,11 +33,21 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("fp8_e4m3", args)
         self.assertTrue(profile.radix_reuse)
         self.assertEqual(profile.speculative_accept_threshold_single, 1.0)
+        self.assertEqual(profile.effective_cuda_graph_buckets[-3:], (20, 24, 28))
+
+    def test_profile_rejects_invalid_graph_and_speculation_dimensions(self):
+        profile = load_profile("a5-production-fp8")
+        with self.assertRaises(ProfileError):
+            replace(profile, cuda_graph_bs_decode=(4, 2)).validate()
+        with self.assertRaises(ProfileError):
+            replace(profile, speculative_attention_mode="invalid").validate()
 
     def test_nvfp4_is_quarantined_arm(self):
         profile = load_profile("a6-nvfp4-kv-experimental")
         self.assertTrue(profile.is_experimental)
         self.assertEqual(profile.target_kv_cache, "nvfp4")
+        with self.assertRaises(ProfileError):
+            replace(profile, name="custom-experiment").validate()
 
     def test_environment_only_changes_deployment_values_by_default(self):
         profile = resolve_profile(
@@ -44,6 +56,11 @@ class ProfileTests(unittest.TestCase):
         )
         self.assertEqual(profile.image, "test/image:pin")
         self.assertEqual(profile.context_length, 262_144)
+        with self.assertRaises(ProfileError):
+            resolve_profile(
+                "a5-production-fp8",
+                environ={"Q38_ALLOW_PROFILE_OVERRIDE": "1", "Q38_CONTEXT_LENGTH": "not-an-int"},
+            )
 
     def test_context_override_requires_explicit_experiment_flag(self):
         profile = resolve_profile(

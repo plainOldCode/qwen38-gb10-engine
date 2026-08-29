@@ -42,8 +42,9 @@ the paired-rank PyTorch NCCL flight recorder and persists dump files in the
 mounted compiler-cache directory. The
 compatibility wrapper still refuses A0–A4 because the legacy recipe's
 unconditional NEXTN/radix settings cannot be relabelled as an oracle. A5 is
-the tested mapping and requires the pinned model snapshot and both-node
-weights. Set `Q38_API_KEY` only in the environment; it is never persisted in
+the tested mapping and requires the pinned model snapshot, its sibling
+Hugging Face `blobs/` store, and both-node weights. Set `Q38_API_KEY` only in
+the environment; it is never persisted in
 launcher state or artifacts. The direct container entrypoint converts that
 environment value to SGLang's `--api-key` flag inside each container without
 putting the secret in generated Docker/SSH argv.
@@ -52,6 +53,8 @@ The harness is intentionally external to SGLang. It does not flush caches or
 restart a server, and it stops at the first provider-exposed raw token ID 0.
 When the API does not expose token IDs, the artifact records that limitation
 instead of treating detokenized `!` text as proof of a raw-token event.
+Release evidence also requires exact prompt/provider token-count parity,
+finite numeric telemetry, and paired worker cache/runtime provenance.
 
 Performance execution requires the paired clock/MTU preflight and sums GPU
 rail power from both nodes; pass `--skip-hardware-preflight` only for a

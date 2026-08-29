@@ -73,6 +73,15 @@ class DirectLaunchOptions:
 
     def resolved(self) -> "DirectLaunchOptions":
         env = os.environ
+        def env_int(name: str, default: int) -> int:
+            raw = env.get(name)
+            if raw is None or raw == "":
+                return default
+            try:
+                return int(raw)
+            except (TypeError, ValueError) as exc:
+                raise EngineError(f"{name} must be an integer") from exc
+
         values = {
             "model_path": env.get("Q38_MODEL_PATH", self.model_path),
             "worker_model_path": env.get("Q38_WORKER_MODEL_PATH", self.worker_model_path),
@@ -84,8 +93,8 @@ class DirectLaunchOptions:
             "worker_cx7_if": env.get("WORKER_CX7_IF", self.worker_cx7_if),
             "head_cx7_ib": env.get("HEAD_CX7_IB", self.head_cx7_ib),
             "worker_cx7_ib": env.get("WORKER_CX7_IB", self.worker_cx7_ib),
-            "port": int(env.get("PORT", self.port)),
-            "dist_port": int(env.get("DIST_PORT", self.dist_port)),
+            "port": env_int("PORT", self.port),
+            "dist_port": env_int("DIST_PORT", self.dist_port),
             "host": env.get("HOST_BIND", self.host),
             "head_container": env.get("Q38_HEAD_CONTAINER", self.head_container),
             "worker_container": env.get("Q38_WORKER_CONTAINER", self.worker_container),
@@ -196,6 +205,16 @@ def _docker_command(
     if options.cpuset:
         command += ["--cpuset-cpus", options.cpuset]
     command += ["-v", f"{model_path}:/model:ro"]
+    # Hugging Face snapshots are directories of symlinks into the sibling
+    # ``blobs`` directory (``../../blobs/<sha>``).  Mounting only the snapshot
+    # leaves those links dangling inside ``/model`` and makes an otherwise
+    # verified model fail at container startup.  Keep the convenient stable
+    # ``/model`` path, and mount the sibling blob store at the path the links
+    # resolve to.  Custom model directories with regular files need no second
+    # mount and continue to work unchanged.
+    blob_dir = _snapshot_blob_dir(model_path)
+    if blob_dir is not None:
+        command += ["-v", f"{blob_dir}:/blobs:ro"]
     for source, destination in CACHE_MOUNTS:
         command += ["-v", f"{Path(cache_dir) / source}:{destination}"]
     command += [
@@ -216,6 +235,24 @@ def _docker_command(
             "-e", f"LD_PRELOAD=/nccl/{NCCL_SO_NAME}",
         ]
     return tuple(command)
+
+
+def _snapshot_blob_dir(model_path: str | Path, *, require_exists: bool = False) -> Path | None:
+    """Return a Hugging Face snapshot's sibling blob directory.
+
+    Snapshot files use relative links such as ``../../blobs/<sha>``.  The
+    helper intentionally recognizes only the standard ``.../snapshots/<id>``
+    layout; arbitrary model directories are treated as self-contained mounts.
+    ``require_exists`` is used by local preflight validation; command
+    construction leaves the path unresolved so a worker-only path can still be
+    mounted into the remote Docker invocation.
+    """
+
+    snapshot = Path(model_path)
+    if snapshot.parent.name != "snapshots":
+        return None
+    blob_dir = snapshot.parent.parent / "blobs"
+    return blob_dir if not require_exists or blob_dir.is_dir() else None
 
 
 def build_direct_plan(profile: EngineProfile, options: DirectLaunchOptions | None = None) -> DirectLaunchPlan:
@@ -241,6 +278,8 @@ def build_direct_plan(profile: EngineProfile, options: DirectLaunchOptions | Non
     notes = []
     if not Path(opts.model_path).exists():
         notes.append("head model path is not present on this host (execution will fail closed)")
+    elif Path(opts.model_path).parent.name == "snapshots" and _snapshot_blob_dir(opts.model_path, require_exists=True) is None:
+        notes.append("head Hugging Face snapshot has no sibling blobs directory (execution will fail closed)")
     if profile.is_experimental:
         notes.append("NVFP4 KV is quarantined; do not compare it to production results")
     return DirectLaunchPlan(
@@ -384,6 +423,11 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
     options = DirectLaunchOptions(**plan.options)
     if not Path(options.model_path).is_dir():
         raise EngineError(f"head model path does not exist: {options.model_path}")
+    if Path(options.model_path).parent.name == "snapshots" and _snapshot_blob_dir(options.model_path, require_exists=True) is None:
+        raise EngineError(
+            "head Hugging Face snapshot has no sibling blobs directory; "
+            "mount the complete cache repo or provide a self-contained model directory"
+        )
     image_check = _run(("docker", "image", "inspect", profile_image(plan)), check=False)
     if image_check.returncode != 0:
         raise EngineError(f"head image is not present: {profile_image(plan)} (build runtime/build.sh first)")
@@ -411,6 +455,12 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
         )
     if not _remote_test(options.worker_ssh, f"test -d {shlex.quote(options.worker_model_path)}"):
         raise EngineError(f"worker model path does not exist on {options.worker_ssh}: {options.worker_model_path}")
+    if Path(options.worker_model_path).parent.name == "snapshots":
+        worker_blob_dir = str(Path(options.worker_model_path).parent.parent / "blobs")
+        if not _remote_test(options.worker_ssh, f"test -d {shlex.quote(worker_blob_dir)}"):
+            raise EngineError(
+                f"worker Hugging Face snapshot has no sibling blobs directory on {options.worker_ssh}: {worker_blob_dir}"
+            )
     if not _remote_test(options.worker_ssh, f"docker image inspect {shlex.quote(profile_image(plan))} >/dev/null 2>&1"):
         raise EngineError(
             f"worker image is not present: {profile_image(plan)}; run runtime/sync_image.sh first"
@@ -514,7 +564,10 @@ def stop_direct(*, dry_run: bool = False) -> dict[str, Any]:
         state = json.loads(DIRECT_STATE_FILE.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return {"status": "not-running"}
-    options = DirectLaunchOptions(**state["options"])
+    try:
+        options = DirectLaunchOptions(**state["options"])
+    except (KeyError, TypeError, ValueError) as exc:
+        return {"status": "invalid-state", "error": str(exc)}
     if dry_run:
         return {"status": "would-stop", "containers": [options.head_container, options.worker_container]}
     _remove_stale(options.head_container)

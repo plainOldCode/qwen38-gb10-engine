@@ -31,6 +31,8 @@ class RawTokenCanary:
     """
 
     def __init__(self, *, zero_token_id: int = 0, on_detection: Callable[[TokenObservation], None] | None = None):
+        if isinstance(zero_token_id, bool) or not isinstance(zero_token_id, int) or zero_token_id < 0:
+            raise ValueError("zero_token_id must be a non-negative integer")
         self.zero_token_id = int(zero_token_id)
         self.on_detection = on_detection
         self._detections = 0
@@ -47,8 +49,13 @@ class RawTokenCanary:
         generated_only: bool = True,
         prompt_length: int = 0,
     ) -> TokenObservation:
-        all_ids = tuple(int(token_id) for token_id in token_ids)
-        if prompt_length < 0 or prompt_length > len(all_ids):
+        all_ids_list = []
+        for token_id in token_ids:
+            if isinstance(token_id, bool) or not isinstance(token_id, int) or token_id < 0:
+                raise ValueError("token_ids must contain non-negative integers")
+            all_ids_list.append(int(token_id))
+        all_ids = tuple(all_ids_list)
+        if isinstance(prompt_length, bool) or not isinstance(prompt_length, int) or prompt_length < 0 or prompt_length > len(all_ids):
             raise ValueError("prompt_length is outside the observed token sequence")
         offset = prompt_length if generated_only else 0
         ids = all_ids[offset:]

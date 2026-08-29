@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,10 +53,15 @@ def load_specs(manifest: Path | str) -> tuple[PatchSpec, ...]:
         raise PatchError(f"cannot read patch manifest {path}: {exc}") from exc
     if not isinstance(entries, list):
         raise PatchError("patch manifest queue must be a list")
+    if any(not isinstance(entry, dict) for entry in entries):
+        raise PatchError("patch manifest queue entries must be objects")
     specs = tuple(PatchSpec.from_json(entry) for entry in entries)
     ids = [spec.patch_id for spec in specs]
     if ids != sorted(ids) or len(set(ids)) != len(ids):
         raise PatchError("patch IDs must be unique and lexicographically ordered")
+    missing_digests = [spec.patch_id for spec in specs if not re.fullmatch(r"[0-9a-f]{64}", spec.expected_sha256)]
+    if missing_digests:
+        raise PatchError("patches require immutable 64-hex input digests: " + ", ".join(missing_digests))
     return specs
 
 

@@ -11,6 +11,7 @@ renamed.
 from __future__ import annotations
 
 import os
+import math
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
@@ -123,6 +124,15 @@ class Q38RuntimeHook:
         drafted_tokens: int | None = None,
     ) -> Mapping[str, Any]:
         if drafted_tokens is not None:
+            if (
+                isinstance(drafted_tokens, bool)
+                or not isinstance(drafted_tokens, (int, float))
+                or not math.isfinite(float(drafted_tokens))
+                or float(drafted_tokens) < 0
+            ):
+                raise StateError("drafted_tokens must be a finite non-negative number")
+            if isinstance(accepted_length, bool) or not isinstance(accepted_length, int) or accepted_length < 0 or accepted_length > drafted_tokens:
+                raise StateError("accepted_length must be within the provider's drafted token count")
             self.runtime.record_acceptance(
                 accepted_tokens=accepted_length,
                 drafted_tokens=drafted_tokens,
@@ -136,14 +146,21 @@ class Q38RuntimeHook:
         return self._state_payload(request_id)
 
     def graph_publish(self, **metadata: Any) -> Mapping[str, Any]:
-        return self.runtime.publish_graph_metadata(**metadata).__dict__
+        return self._graph_payload(self.runtime.publish_graph_metadata(**metadata))
 
     def graph_replay(self, *, capture_bucket: int, state_epoch: int, metadata_version: int) -> Mapping[str, Any]:
-        return self.runtime.replay_graph(
+        return self._graph_payload(self.runtime.replay_graph(
             capture_bucket=capture_bucket,
             state_epoch=state_epoch,
             metadata_version=metadata_version,
-        ).__dict__
+        ))
+
+    def compacted_row_map(self, request_ids: Iterable[str]) -> Mapping[str, Any]:
+        """Expose the stable request-to-slot map after scheduler compaction."""
+
+        ids = tuple(str(request_id) for request_id in request_ids)
+        slots = self.runtime.compacted_row_map(ids)
+        return {"request_ids": list(ids), "slot_ids": list(slots)}
 
     def raw_token_ids(
         self,
@@ -214,6 +231,14 @@ class Q38RuntimeHook:
             "commit_epoch": state.commit_epoch,
             "state_epoch": state.state_epoch,
         }
+
+    @staticmethod
+    def _graph_payload(metadata: Any) -> dict[str, Any]:
+        payload = dict(metadata.__dict__)
+        # Presence bookkeeping is host-side validation state, not a device
+        # buffer and not part of the SGLang callback contract.
+        payload.pop("provided_fields", None)
+        return payload
 
 
 def attach_runtime_hook(owner: Any, hook: Q38RuntimeHook) -> Q38RuntimeHook:
