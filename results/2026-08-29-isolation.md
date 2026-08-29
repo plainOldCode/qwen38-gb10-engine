@@ -39,9 +39,11 @@ detection.  A0–A4 being clean while A5 is corrupt localizes the remaining
 
 ## Additional bounded evidence
 
-- A4 BANG-001 three-cycle diagnostic: 3/3 cycles completed, raw zero
-  detections `0`, nonfinite values `0`; the run is intentionally not a release
-  pass because the local exact-tokenizer contract was unavailable.
+- A4 BANG-001 three-cycle diagnostic: 3/3 cycles completed with the tokenizer
+  loaded inside the runtime image (cycle times `78.07s`, `3.96s`, `3.52s`),
+  exact prompt/provider counts, raw zero detections `0`, and nonfinite values
+  `0`.  This is bounded evidence only; it is not the required 100-cycle or
+  eight-hour release run.
 - A5 previously completed BANG-001 100-cycle evidence, lifecycle matrix,
   stream/tool smoke, and warmup with finite provider metrics, but the native
   256K raw-token failure keeps M6 closed.
