@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from importlib.resources import files as resource_files
 
 from engine.q38_gb10.errors import EngineError
 from engine.q38_gb10.evidence import write_artifact
@@ -26,13 +27,28 @@ from runtime.direct_launcher import (
     DirectLaunchOptions,
     build_direct_plan,
     start_direct,
+    status_direct,
     stop_direct,
 )
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-MANIFEST = REPO_ROOT / "vendor" / "manifest.json"
-PATCH_MANIFEST = REPO_ROOT / "patches" / "manifest.json"
+
+
+def _package_file(package: str, name: str, fallback: Path) -> Path:
+    if fallback.is_file():
+        return fallback
+    try:
+        candidate = Path(str(resource_files(package).joinpath(name)))
+        if candidate.is_file():
+            return candidate
+    except (ModuleNotFoundError, TypeError):
+        pass
+    return fallback
+
+
+MANIFEST = _package_file("vendor", "manifest.json", REPO_ROOT / "vendor" / "manifest.json")
+PATCH_MANIFEST = _package_file("patches", "manifest.json", REPO_ROOT / "patches" / "manifest.json")
 
 
 def _json_print(payload: Any) -> None:
@@ -67,6 +83,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 "worker_cache_dir": args.worker_cache_dir,
                 "head_nccl_dir": args.head_nccl_dir,
                 "worker_nccl_dir": args.worker_nccl_dir,
+                "skip_clock_preflight": args.skip_clock_preflight,
+                "skip_mtu_preflight": args.skip_mtu_preflight,
             }.items()
             if value is not None
         }
@@ -103,7 +121,9 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    _json_print(status(base_url=args.base_url, api_key=os.environ.get("Q38_API_KEY"), log_file=args.log_file))
+    payload = status(base_url=args.base_url, api_key=os.environ.get("Q38_API_KEY"), log_file=args.log_file)
+    payload["direct_launcher"] = status_direct()
+    _json_print(payload)
     return 0
 
 
@@ -125,7 +145,7 @@ def cmd_control(args: argparse.Namespace) -> int:
 def cmd_audit(args: argparse.Namespace) -> int:
     profiles = [args.profile] if args.profile else list(PROFILES)
     resolved = [load_profile(name).normalized() for name in profiles]
-    image = args.image or os.environ.get("Q38_IMAGE", "qwen38-flashnext-dspark:local")
+    image = args.image or os.environ.get("Q38_IMAGE", "qwen38-gb10-engine:local")
     payload: dict[str, Any] = {
         "repo": str(REPO_ROOT),
         "vendor_manifest": str(MANIFEST),
@@ -133,7 +153,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         "profiles": resolved,
         "image": image,
     }
-    vendor_command = [sys.executable, str(REPO_ROOT / "runtime" / "verify_vendor.py"), "--image", image]
+    vendor_command = [sys.executable, "-m", "runtime.verify_vendor", "--image", image, "--manifest", str(MANIFEST)]
     vendor_result = subprocess.run(vendor_command, cwd=REPO_ROOT, text=True, capture_output=True)
     payload["vendor_check"] = {
         "returncode": vendor_result.returncode,
@@ -144,7 +164,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         _json_print(payload)
         return vendor_result.returncode
     if args.source_root:
-        command = [sys.executable, str(REPO_ROOT / "patches" / "apply.py"), "--source-root", str(args.source_root), "--json"]
+        command = [sys.executable, "-m", "patches.apply", "--manifest", str(PATCH_MANIFEST), "--source-root", str(args.source_root), "--json"]
         completed = subprocess.run(command, cwd=REPO_ROOT, text=True, capture_output=True)
         payload["patch_queue"] = {
             "returncode": completed.returncode,
@@ -166,7 +186,7 @@ def cmd_repro(args: argparse.Namespace) -> int:
         raise EngineError(f"unknown reproduction case {args.case}")
     command = [
         sys.executable,
-        str(REPO_ROOT / "evals" / "bang_loop_repro.py"),
+        "-m", "evals.bang_loop_repro",
         "--base-url", args.base_url,
         "--cycles", str(args.cycles),
     ]
@@ -182,6 +202,8 @@ def cmd_repro(args: argparse.Namespace) -> int:
         command.append("--no-thinking")
     if args.no_tools:
         command.append("--no-tools")
+    if args.streaming:
+        command.append("--streaming")
     completed = subprocess.run(command, cwd=REPO_ROOT, text=True)
     return completed.returncode
 
@@ -215,6 +237,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--worker-cache-dir")
     serve_parser.add_argument("--head-nccl-dir")
     serve_parser.add_argument("--worker-nccl-dir")
+    serve_parser.add_argument("--skip-clock-preflight", action="store_true", help="explicitly skip read-only 2000 MHz cap verification")
+    serve_parser.add_argument("--skip-mtu-preflight", action="store_true", help="explicitly skip read-only CX7 MTU 9000 verification")
     serve_parser.set_defaults(func=cmd_serve)
 
     stop_parser = subparsers.add_parser("stop", help="stop the launcher process owned by this repository")
@@ -251,6 +275,7 @@ def build_parser() -> argparse.ArgumentParser:
     repro_parser.add_argument("--output-tokens", type=int, default=128)
     repro_parser.add_argument("--no-thinking", action="store_true")
     repro_parser.add_argument("--no-tools", action="store_true")
+    repro_parser.add_argument("--streaming", action="store_true")
     repro_parser.set_defaults(func=cmd_repro)
     return parser
 

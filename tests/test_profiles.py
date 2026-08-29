@@ -13,6 +13,7 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(profile.context_length, 262_144)
             self.assertEqual(profile.nnodes, 2)
             self.assertEqual(profile.tp_size, 2)
+            self.assertEqual(profile.effective_state_slot_capacity, profile.max_running_requests)
 
     def test_oracle_does_not_invent_speculation_or_radix_flags(self):
         args = load_profile("a0-oracle").sglang_args()
@@ -25,8 +26,11 @@ class ProfileTests(unittest.TestCase):
         args = profile.sglang_args()
         self.assertIn("NEXTN", args)
         self.assertIn("--cuda-graph-bs-decode", args)
+        self.assertIn("--speculative-accept-threshold-single", args)
+        self.assertIn("--speculative-accept-threshold-acc", args)
         self.assertIn("fp8_e4m3", args)
         self.assertTrue(profile.radix_reuse)
+        self.assertEqual(profile.speculative_accept_threshold_single, 1.0)
 
     def test_nvfp4_is_quarantined_arm(self):
         profile = load_profile("a6-nvfp4-kv-experimental")

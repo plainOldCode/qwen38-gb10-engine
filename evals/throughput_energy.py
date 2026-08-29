@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import subprocess
 import time
 import urllib.error
@@ -21,8 +22,21 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from engine.q38_gb10.evidence import write_artifact
-from engine.q38_gb10.metrics import PowerSample, Trial, summarize_trials
+from engine.q38_gb10.hardware import parse_nvidia_smi_csv
+from engine.q38_gb10.metrics import (
+    AcceptanceSample,
+    PowerSample,
+    Trial,
+    find_metric,
+    parse_prometheus,
+    prometheus_delta,
+    summarize_trials,
+)
+from evals.bang_loop_repro import _token_count
 
 
 def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key: str | None) -> dict[str, Any]:
@@ -42,6 +56,7 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
         request.add_header("Authorization", f"Bearer {api_key}")
     started = time.monotonic()
     first = None
+    last_generated = None
     output = 0
     completion_tokens = None
     with urllib.request.urlopen(request, timeout=600) as response:
@@ -62,31 +77,64 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
                 completion_tokens = int(usage["completion_tokens"])
             for choice in chunk.get("choices", []):
                 delta = choice.get("delta", {})
-                output += len(delta.get("content", "") or "")
+                content = delta.get("content", "") or ""
+                reasoning = delta.get("reasoning_content", "") or ""
+                output += len(content)
+                if content or reasoning:
+                    last_generated = time.monotonic()
     elapsed = time.monotonic() - started
+    prompt_elapsed = first - started if first else None
+    itl = None
+    if first and last_generated and isinstance(completion_tokens, int) and completion_tokens > 1:
+        itl = max(0.0, (last_generated - first) / (completion_tokens - 1))
     return {
         "elapsed_s": elapsed,
-        "ttft_s": (first - started) if first else None,
+        "ttft_s": prompt_elapsed,
+        "prompt_elapsed_s": prompt_elapsed,
+        "inter_token_latency_s": itl,
         "output_chars": output,
         "completion_tokens": completion_tokens,
+        "error": None,
     }
 
 
-def _power_sample() -> PowerSample | None:
+def _telemetry_sample() -> tuple[PowerSample | None, list[dict[str, Any]]]:
     try:
         result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=power.draw", "--format=csv,noheader,nounits"],
+            [
+                "nvidia-smi",
+                "--query-gpu=index,name,clocks.current.sm,clocks.applications.graphics,power.draw,utilization.gpu,memory.used",
+                "--format=csv",
+            ],
             check=False,
             capture_output=True,
             text=True,
             timeout=2,
         )
-        values = [float(line.strip()) for line in result.stdout.splitlines() if line.strip()]
+        parsed = parse_nvidia_smi_csv(result.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
-    if not values:
-        return None
-    return PowerSample(time.time(), sum(values))
+        return None, []
+    timestamp = time.time()
+    values = [sample.power_w for sample in parsed if sample.power_w is not None]
+    return (PowerSample(timestamp, sum(values)) if values else None), [sample.as_dict() for sample in parsed]
+
+
+def _metrics_url(base_url: str) -> str:
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root[:-3]
+    return root + "/metrics"
+
+
+def _metrics_sample(base_url: str, api_key: str | None) -> tuple[dict[str, float], str | None]:
+    request = urllib.request.Request(_metrics_url(base_url), method="GET")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return parse_prometheus(response.read().decode("utf-8", errors="replace")), None
+    except (OSError, urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as exc:
+        return {}, f"{type(exc).__name__}: {exc}"
 
 
 def main() -> int:
@@ -110,42 +158,141 @@ def main() -> int:
         "seed": 20260829,
         "concurrencies": concurrencies,
         "trials": args.trials,
+        "prompt_token_source": "Q38_TOKENIZER_PATH when available, otherwise tokenizer-independent estimate",
+        "metrics_endpoint": _metrics_url(args.base_url),
     }
     if not args.execute:
         print(json.dumps({"mode": "dry-run", "protocol": protocol}, indent=2, sort_keys=True))
         return 0
     rows: list[Trial] = []
+    metric_deltas: list[dict[str, float]] = []
+    metric_errors: list[str] = []
+    gpu_telemetry: list[dict[str, Any]] = []
     api_key = args.api_key or os.environ.get("Q38_API_KEY")
     for concurrency in concurrencies:
         for trial_number in range(args.trials):
             prompt = ("benchmark token=" + "x " * max(1, args.input_tokens // 2))[: args.input_tokens * 4]
-            power_before = _power_sample()
+            prompt_tokens_one, prompt_exact = _token_count(prompt)
+            power_before, telemetry_before = _telemetry_sample()
+            metrics_before, metrics_error = _metrics_sample(args.base_url, api_key)
+            if metrics_error:
+                metric_errors.append(metrics_error)
             started = time.monotonic()
             with ThreadPoolExecutor(max_workers=concurrency) as executor:
                 futures = [executor.submit(_request, args.base_url, args.model, prompt, args.output_tokens, api_key) for _ in range(concurrency)]
-                responses = [future.result() for future in as_completed(futures)]
+                responses = []
+                errors = 0
+                for future in as_completed(futures):
+                    try:
+                        responses.append(future.result())
+                    except Exception as exc:  # retain a failed trial as evidence
+                        errors += 1
+                        responses.append({
+                            "elapsed_s": None,
+                            "ttft_s": None,
+                            "prompt_elapsed_s": None,
+                            "inter_token_latency_s": None,
+                            "completion_tokens": None,
+                            "per_stream_tok_s": None,
+                            "error": f"{type(exc).__name__}: {exc}",
+                        })
             elapsed = time.monotonic() - started
-            power_after = _power_sample()
+            power_after, telemetry_after = _telemetry_sample()
+            gpu_telemetry.append({
+                "concurrency": concurrency,
+                "trial": trial_number + 1,
+                "before": telemetry_before,
+                "after": telemetry_after,
+            })
+            metrics_after, metrics_error = _metrics_sample(args.base_url, api_key)
+            if metrics_error:
+                metric_errors.append(metrics_error)
+            provider_delta = prometheus_delta(metrics_before, metrics_after)
+            metric_deltas.append(provider_delta)
             power = [sample for sample in (power_before, power_after) if sample]
             observed_tokens = [response["completion_tokens"] for response in responses if response["completion_tokens"] is not None]
-            output_tokens = sum(observed_tokens) if len(observed_tokens) == len(responses) else args.output_tokens * concurrency
+            output_tokens = sum(observed_tokens) if len(observed_tokens) == len(responses) else sum(observed_tokens)
+            if not observed_tokens:
+                output_tokens = 0
+            ttfts = [response["ttft_s"] for response in responses if response.get("ttft_s") is not None]
+            prompt_elapsed_values = [response["prompt_elapsed_s"] for response in responses if response.get("prompt_elapsed_s") is not None]
+            itl_values = [response["inter_token_latency_s"] for response in responses if response.get("inter_token_latency_s") is not None]
+            stream_rates = [
+                response["completion_tokens"] / response["elapsed_s"]
+                for response in responses
+                if isinstance(response.get("completion_tokens"), int) and response.get("elapsed_s") and response["elapsed_s"] > 0
+            ]
+            cache_hit = find_metric(provider_delta, "cache", "hit", "token")
+            cache_prompt = find_metric(provider_delta, "cache", "prompt", "token")
+            cache_ratio = find_metric(metrics_after, "cache", "hit", "rate")
+            cache_kv_hit = find_metric(provider_delta, "cache", "kv", "hit", "token")
+            cache_kv_prompt = find_metric(provider_delta, "cache", "kv", "prompt", "token")
+            cache_kv_ratio = find_metric(metrics_after, "cache", "kv", "hit", "rate")
+            cache_gdn_hit = find_metric(provider_delta, "cache", "gdn", "hit", "token")
+            cache_gdn_prompt = find_metric(provider_delta, "cache", "gdn", "prompt", "token")
+            cache_gdn_ratio = find_metric(metrics_after, "cache", "gdn", "hit", "rate")
+            accepted = find_metric(provider_delta, "accept", "token")
+            drafted = find_metric(provider_delta, "draft", "token")
+            acceptance_ratio = find_metric(metrics_after, "spec", "accept", "rate")
+            acceptance = []
+            if accepted is not None and drafted is not None and drafted > 0 and 0 <= accepted <= drafted:
+                acceptance.append(AcceptanceSample(accepted, drafted, accepted / drafted))
             rows.append(Trial(
                 concurrency=concurrency,
-                prompt_tokens=args.input_tokens * concurrency,
+                prompt_tokens=prompt_tokens_one * concurrency,
                 output_tokens=output_tokens,
                 elapsed_s=elapsed,
-                ttft_s=min((response["ttft_s"] for response in responses if response["ttft_s"] is not None), default=None),
+                ttft_s=min(ttfts, default=None),
+                prompt_elapsed_s=max(prompt_elapsed_values, default=None),
+                inter_token_latency_s=(sum(itl_values) / len(itl_values)) if itl_values else None,
+                per_stream_tok_s=(sum(stream_rates) / len(stream_rates)) if stream_rates else None,
+                queue_time_s=find_metric(provider_delta, "queue", "time"),
+                cache_hit_tokens=int(cache_hit) if cache_hit is not None else 0,
+                cache_prompt_tokens=int(cache_prompt) if cache_prompt is not None else 0,
+                cache_hit_ratio_override=cache_ratio if cache_ratio is not None and 0 <= cache_ratio <= 1 else None,
+                cache_kv_hit_tokens=int(cache_kv_hit) if cache_kv_hit is not None else 0,
+                cache_kv_prompt_tokens=int(cache_kv_prompt) if cache_kv_prompt is not None else 0,
+                cache_kv_hit_ratio_override=cache_kv_ratio if cache_kv_ratio is not None and 0 <= cache_kv_ratio <= 1 else None,
+                cache_gdn_hit_tokens=int(cache_gdn_hit) if cache_gdn_hit is not None else 0,
+                cache_gdn_prompt_tokens=int(cache_gdn_prompt) if cache_gdn_prompt is not None else 0,
+                cache_gdn_hit_ratio_override=cache_gdn_ratio if cache_gdn_ratio is not None and 0 <= cache_gdn_ratio <= 1 else None,
+                acceptance=acceptance,
+                acceptance_rate_override=acceptance_ratio if acceptance_ratio is not None and 0 <= acceptance_ratio <= 1 else None,
                 power=power,
+                errors=errors,
+                token_count_exact=prompt_exact and len(observed_tokens) == len(responses),
             ))
-            print(f"c={concurrency} trial={trial_number + 1}/{args.trials} aggregate={rows[-1].aggregate_tok_s:.2f} tok/s tokens/J={rows[-1].tokens_per_joule}")
+            print(
+                f"c={concurrency} trial={trial_number + 1}/{args.trials} "
+                f"aggregate={rows[-1].aggregate_tok_s:.2f} tok/s "
+                f"stream={rows[-1].stream_tok_s:.2f} tok/s "
+                f"prompt={rows[-1].prompt_tok_s:.2f} tok/s "
+                f"tokens/J={rows[-1].tokens_per_joule} errors={errors}"
+            )
     result = {
         "protocol": protocol,
         "trials": [
             asdict(trial)
-            | {"aggregate_tok_s": trial.aggregate_tok_s, "stream_tok_s": trial.stream_tok_s, "tokens_per_joule": trial.tokens_per_joule}
-            for trial in rows
+            | {
+                "aggregate_tok_s": trial.aggregate_tok_s,
+                "stream_tok_s": trial.stream_tok_s,
+                "prompt_tok_s": trial.prompt_tok_s,
+                "cache_hit_ratio": trial.cache_hit_ratio,
+                "cache_kv_hit_ratio": trial.cache_kv_hit_ratio,
+                "cache_gdn_hit_ratio": trial.cache_gdn_hit_ratio,
+                "acceptance_rate": trial.acceptance_rate,
+                "tokens_per_joule": trial.tokens_per_joule,
+                "provider_metrics_delta": metric_deltas[index] if index < len(metric_deltas) else {},
+            }
+            for index, trial in enumerate(rows)
         ],
         "summary": summarize_trials(rows),
+        "provider_metrics": {
+            "deltas": metric_deltas,
+            "errors": metric_errors,
+            "observed": bool(metric_deltas and any(metric_deltas)),
+        },
+        "gpu_telemetry": gpu_telemetry,
     }
     if args.output_dir:
         write_artifact(args.output_dir, "throughput-energy.json", result)

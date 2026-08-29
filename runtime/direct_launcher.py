@@ -12,10 +12,16 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping
+
+# Keep direct invocation (`python runtime/direct_launcher.py`) equivalent to
+# module invocation from the repository root.
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from engine.q38_gb10.errors import EngineError
 from engine.q38_gb10.evidence import redact
@@ -25,12 +31,15 @@ from engine.q38_gb10.profiles import EngineProfile
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DIR = REPO_ROOT / ".runtime"
 DIRECT_STATE_FILE = RUNTIME_DIR / "direct.json"
+NCCL_SO_NAME = "libnccl.so.2.30.7"
+TORCH_NCCL_SO_PATH = "/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2"
 
 
 @dataclass(frozen=True)
 class DirectLaunchOptions:
     model_path: str = "/home/gx10-01/.cache/huggingface/hub/models--RadixArk--Qwen3.8-Flash-Next-NVFP4/snapshots/7b719225242aacd3dbd3f9407468c2ee9a9d2594"
     worker_model_path: str = ""
+    worker_user: str = "gx10-02"
     worker_ssh: str = "spark2"
     head_cx7_ip: str = "10.0.22.1"
     worker_cx7_ip: str = "10.0.22.2"
@@ -50,12 +59,15 @@ class DirectLaunchOptions:
     cpuset: str = "5-9,15-19"
     nccl_debug: str = "WARN"
     nccl_cross_nic: str = "0"
+    skip_clock_preflight: bool = False
+    skip_mtu_preflight: bool = False
 
     def resolved(self) -> "DirectLaunchOptions":
         env = os.environ
         values = {
             "model_path": env.get("Q38_MODEL_PATH", self.model_path),
             "worker_model_path": env.get("Q38_WORKER_MODEL_PATH", self.worker_model_path),
+            "worker_user": env.get("WORKER_USER", self.worker_user),
             "worker_ssh": env.get("Q38_WORKER_SSH", self.worker_ssh),
             "head_cx7_ip": env.get("HEAD_CX7_IP", self.head_cx7_ip),
             "worker_cx7_ip": env.get("WORKER_CX7_IP", self.worker_cx7_ip),
@@ -75,9 +87,14 @@ class DirectLaunchOptions:
             "cpuset": env.get("CPUSET", self.cpuset),
             "nccl_debug": env.get("NCCL_DEBUG", self.nccl_debug),
             "nccl_cross_nic": env.get("NCCL_CROSS_NIC", self.nccl_cross_nic),
+            "skip_clock_preflight": env.get("Q38_SKIP_CLOCK_PREFLIGHT", "0") == "1" or self.skip_clock_preflight,
+            "skip_mtu_preflight": env.get("Q38_SKIP_MTU_PREFLIGHT", "0") == "1" or self.skip_mtu_preflight,
         }
         if not values["worker_model_path"]:
-            values["worker_model_path"] = values["model_path"]
+            if values["model_path"] == type(self).model_path:
+                values["worker_model_path"] = f"/home/{values['worker_user']}/.cache/huggingface/hub/models--RadixArk--Qwen3.8-Flash-Next-NVFP4/snapshots/7b719225242aacd3dbd3f9407468c2ee9a9d2594"
+            else:
+                values["worker_model_path"] = values["model_path"]
         if not values["head_nccl_dir"]:
             values["head_nccl_dir"] = str(Path.home() / "nccl-2.30.7")
         if not values["worker_nccl_dir"]:
@@ -85,11 +102,11 @@ class DirectLaunchOptions:
             # shlex-quoted ``~/...`` is literal text and Docker would then
             # mount the wrong path; operators on a different remote home set
             # WORKER_NCCL_HOST_DIR explicitly.
-            values["worker_nccl_dir"] = "/home/gx10-01/nccl-2.30.7"
+            values["worker_nccl_dir"] = f"/home/{values['worker_user']}/nccl-2.30.7"
         if not Path(values["head_cache_dir"]).is_absolute():
             values["head_cache_dir"] = str((REPO_ROOT / values["head_cache_dir"]).resolve())
         if not Path(values["worker_cache_dir"]).is_absolute():
-            values["worker_cache_dir"] = f"/home/gx10-01/qwen38-gb10-engine/{values['worker_cache_dir']}"
+            values["worker_cache_dir"] = f"/home/{values['worker_user']}/qwen38-gb10-engine/{values['worker_cache_dir']}"
         return DirectLaunchOptions(**values)
 
 
@@ -127,6 +144,16 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
         "TRITON_CACHE_DIR": "/root/.triton",
+        # PyTorch ProcessGroupNCCL flight-recorder settings.  The pinned
+        # runtime uses TORCH_FR_BUFFER_SIZE; keep the older spelling too so a
+        # diagnostic image still records its ring buffer.
+        "TORCH_FR_BUFFER_SIZE": "2000",
+        "TORCH_NCCL_TRACE_BUFFER_SIZE": "2000",
+        "TORCH_NCCL_DUMP_ON_TIMEOUT": "1",
+        "TORCH_NCCL_ENABLE_MONITORING": "1",
+        "TORCH_FR_DUMP_TEMP_FILE": "/root/.triton/comm_lib_trace_rank_",
+        "TORCH_NCCL_DEBUG_INFO_TEMP_FILE": "/root/.triton/comm_lib_trace_rank_",
+        "TORCH_NCCL_DEBUG_INFO_PIPE_FILE": "/tmp/fr_dump_pipe_",
         "Q38_PROFILE": "",
     }
 
@@ -144,6 +171,7 @@ def _docker_command(
     environment = _common_env(options)
     environment.update(node_env)
     environment["Q38_PROFILE"] = profile.name
+    environment["Q38_STATE_SLOT_CAPACITY"] = str(profile.effective_state_slot_capacity)
     args = profile.sglang_args(model_path="/model", host=options.host, port=options.port)
     args += ["--nnodes", "2", "--node-rank", str(rank), "--dist-init-addr", f"{options.head_cx7_ip}:{options.dist_port}"]
     command: list[str] = [
@@ -164,7 +192,9 @@ def _docker_command(
     nccl_dir = options.head_nccl_dir if rank == 0 else options.worker_nccl_dir
     if nccl_dir:
         command[command.index(profile.image):command.index(profile.image)] = [
-            "-v", f"{nccl_dir}:/nccl:ro", "-e", "LD_PRELOAD=/nccl/libnccl.so.2.30.7",
+            "-v", f"{nccl_dir}:/nccl:ro",
+            "-v", f"{nccl_dir}/{NCCL_SO_NAME}:{TORCH_NCCL_SO_PATH}:ro",
+            "-e", f"LD_PRELOAD=/nccl/{NCCL_SO_NAME}",
         ]
     return tuple(command)
 
@@ -228,8 +258,53 @@ def _remote_test(worker_ssh: str, expression: str) -> bool:
     return _run(command, check=False).returncode == 0
 
 
+def _write_direct_state(values: Mapping[str, Any]) -> None:
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = DIRECT_STATE_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(redact(dict(values)), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(DIRECT_STATE_FILE)
+
+
 def profile_image(plan: DirectLaunchPlan) -> str:
     return str(plan.profile["image"])
+
+
+def read_direct_state() -> dict[str, Any] | None:
+    """Read direct-launch ownership state without probing any host."""
+
+    try:
+        value = json.loads(DIRECT_STATE_FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def status_direct() -> dict[str, Any]:
+    """Report direct-launch container ownership and rank reachability."""
+
+    state = read_direct_state()
+    if not state:
+        return {"status": "not-owned"}
+    try:
+        options = DirectLaunchOptions(**state["options"])
+    except (KeyError, TypeError, ValueError) as exc:
+        return {"status": "invalid-state", "error": str(exc)}
+    local = _run(("docker", "inspect", options.head_container), check=False)
+    remote_command = (
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", options.worker_ssh,
+        "sh", "-lc", shlex.join(("docker", "inspect", options.worker_container)),
+    )
+    remote = _run(remote_command, check=False)
+    return {
+        "status": "running" if local.returncode == 0 and remote.returncode == 0 else "degraded",
+        "profile": state.get("profile", {}).get("name") if isinstance(state.get("profile"), dict) else state.get("profile"),
+        "head_container": options.head_container,
+        "worker_container": options.worker_container,
+        "head_reachable": local.returncode == 0,
+        "worker_reachable": remote.returncode == 0,
+        "head_error": local.stderr[-500:] if local.returncode else None,
+        "worker_error": remote.stderr[-500:] if remote.returncode else None,
+    }
 
 
 def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float = 5.0) -> DirectLaunchPlan:
@@ -247,16 +322,44 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
         raise EngineError(
             f"worker image is not present: {profile_image(plan)}; run runtime/sync_image.sh first"
         )
-    nccl_path = Path(options.head_nccl_dir) / "libnccl.so.2.30.7"
+    nccl_path = Path(options.head_nccl_dir) / NCCL_SO_NAME
     if not nccl_path.is_file():
         raise EngineError(f"required head NCCL runtime is missing: {nccl_path}")
     if not _remote_test(
         options.worker_ssh,
-        f"test -f {shlex.quote(options.worker_nccl_dir + '/libnccl.so.2.30.7')}",
+        f"test -f {shlex.quote(options.worker_nccl_dir + '/' + NCCL_SO_NAME)}",
     ):
         raise EngineError(
-            f"required worker NCCL runtime is missing: {options.worker_nccl_dir}/libnccl.so.2.30.7"
+            f"required worker NCCL runtime is missing: {options.worker_nccl_dir}/{NCCL_SO_NAME}"
         )
+    if not options.skip_clock_preflight:
+        guard = REPO_ROOT / "scripts" / "clock_guard.py"
+        clock = _run((sys.executable, str(guard), "--worker-ssh", options.worker_ssh), check=False)
+        if clock.returncode != 0:
+            raise EngineError(
+                "2000 MHz clock preflight failed; inspect scripts/clock_guard.py output "
+                f"before launching (details: {clock.stdout[-1000:]} {clock.stderr[-500:]})"
+            )
+    if not options.skip_mtu_preflight:
+        guard = REPO_ROOT / "scripts" / "mtu_guard.py"
+        mtu = _run(
+            (
+                sys.executable,
+                str(guard),
+                "--head-interface",
+                options.head_cx7_if,
+                "--worker-interface",
+                options.worker_cx7_if,
+                "--worker-ssh",
+                options.worker_ssh,
+            ),
+            check=False,
+        )
+        if mtu.returncode != 0:
+            raise EngineError(
+                "CX7 MTU 9000 preflight failed; inspect scripts/mtu_guard.py output "
+                f"before launching (details: {mtu.stdout[-1000:]} {mtu.stderr[-500:]})"
+            )
     Path(options.head_cache_dir).mkdir(parents=True, exist_ok=True)
     _remove_stale(options.worker_container, remote=options.worker_ssh)
     _remove_stale(options.head_container)
@@ -269,10 +372,7 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
         _remove_stale(options.worker_container, remote=options.worker_ssh)
         raise EngineError(f"head launch failed: {head.stderr[-1000:]}")
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    DIRECT_STATE_FILE.write_text(
-        json.dumps(redact({"profile": plan.profile, "options": plan.options, "started_at": time.time()}), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    _write_direct_state({"profile": plan.profile, "options": plan.options, "started_at": time.time()})
     return plan
 
 

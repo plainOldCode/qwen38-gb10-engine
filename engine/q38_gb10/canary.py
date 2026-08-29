@@ -45,9 +45,16 @@ class RawTokenCanary:
         *,
         metadata: dict[str, Any] | None = None,
         generated_only: bool = True,
+        prompt_length: int = 0,
     ) -> TokenObservation:
-        del generated_only  # kept explicit to make call sites document intent
-        ids = tuple(int(token_id) for token_id in token_ids)
+        all_ids = tuple(int(token_id) for token_id in token_ids)
+        if prompt_length < 0 or prompt_length > len(all_ids):
+            raise ValueError("prompt_length is outside the observed token sequence")
+        offset = prompt_length if generated_only else 0
+        ids = all_ids[offset:]
+        observation_metadata = dict(metadata or {})
+        observation_metadata.setdefault("generated_only", generated_only)
+        observation_metadata.setdefault("prompt_length", prompt_length if generated_only else 0)
         positions = tuple(index for index, token_id in enumerate(ids) if token_id == self.zero_token_id)
         observation = TokenObservation(
             request_id=request_id,
@@ -55,7 +62,7 @@ class RawTokenCanary:
             zero_positions=positions,
             first_zero_index=positions[0] if positions else None,
             detected_at=time.time(),
-            metadata=dict(metadata or {}),
+            metadata=observation_metadata,
         )
         with self._lock:
             self._observations.append(observation)

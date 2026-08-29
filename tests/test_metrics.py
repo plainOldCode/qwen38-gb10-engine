@@ -8,7 +8,9 @@ from engine.q38_gb10.metrics import (
     Trial,
     integrate_power,
     parse_acceptance_line,
+    find_metric,
     parse_prometheus,
+    prometheus_delta,
     summarize_trials,
 )
 
@@ -36,12 +38,34 @@ class MetricsTests(unittest.TestCase):
         self.assertAlmostEqual(trial.aggregate_tok_s, 50)
         self.assertAlmostEqual(trial.tokens_per_joule, 0.5)
         self.assertAlmostEqual(trial.acceptance_rate, 0.5)
-        self.assertEqual(summarize_trials([trial])[1]["trials"], 1)
+        summary = summarize_trials([trial])[1]
+        self.assertEqual(summary["trials"], 1)
+        self.assertAlmostEqual(summary["aggregate_tok_s_median"], 50)
+        self.assertAlmostEqual(summary["prompt_tok_s_median"], 128)
+        self.assertAlmostEqual(summary["tokens_per_joule_median"], 0.5)
+
+    def test_percentiles_are_interpolated_and_unknown_cache_is_null(self):
+        from engine.q38_gb10.metrics import percentile
+
+        self.assertAlmostEqual(percentile([1, 2, 3, 4], 0.5), 2.5)
+        self.assertIsNone(percentile([], 0.5))
+        self.assertIsNone(Trial(1, 1, 1, 1).cache_hit_ratio)
+        measured = Trial(1, 1, 1, 1, cache_hit_ratio_override=0.75, acceptance_rate_override=0.5)
+        self.assertAlmostEqual(measured.cache_hit_ratio, 0.75)
+        self.assertAlmostEqual(measured.acceptance_rate, 0.5)
+        split = Trial(1, 1, 1, 1, cache_kv_hit_tokens=3, cache_kv_prompt_tokens=4, cache_gdn_hit_ratio_override=0.25)
+        self.assertAlmostEqual(split.cache_kv_hit_ratio, 0.75)
+        self.assertAlmostEqual(split.cache_gdn_hit_ratio, 0.25)
 
     def test_prometheus_scalar_parser(self):
         values = parse_prometheus("# HELP x\nsglang:cache_hit_tokens 42\nmetric{a=\"b\"} 2\n")
         self.assertEqual(values["sglang:cache_hit_tokens"], 42)
         self.assertEqual(values["metric"], 2)
+
+    def test_prometheus_delta_is_reset_safe_and_fragment_lookup_is_deterministic(self):
+        self.assertEqual(prometheus_delta({"x": 10, "reset": 10}, {"x": 13, "reset": 2}), {"reset": 2, "x": 3})
+        self.assertEqual(find_metric({"sglang:cache_hit_tokens_total": 4}, "cache", "hit"), 4)
+        self.assertIsNone(find_metric({}, "cache"))
 
 
 if __name__ == "__main__":

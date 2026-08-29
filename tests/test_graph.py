@@ -19,8 +19,17 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(metadata.request_slots, (3, 4, -1, -1))
         self.assertEqual(metadata.qsa_cu_seqlens, (0, 1, 2, -1, -1))
         self.assertEqual(metadata.positions, (100, 101, -1, -1))
+        self.assertEqual(metadata.header["live_batch_size"], 2)
+        self.assertEqual(metadata.device_payload()["target_commit_lengths"], (-1, -1, -1, -1))
         replay = store.check_replay(capture_bucket=4, expected_state_epoch=7, metadata_version=metadata.metadata_version)
         self.assertEqual(replay, metadata)
+
+    def test_qsa_padding_and_boundaries_fail_closed(self):
+        store = GraphMetadataStore()
+        with self.assertRaises(GraphMetadataMismatch):
+            store.publish(capture_bucket=2, live_batch_size=1, state_epoch=0, qsa_cu_seqlens=[1, 2])
+        with self.assertRaises(GraphMetadataMismatch):
+            store.publish(capture_bucket=2, live_batch_size=1, state_epoch=0, qsa_cu_seqlens=[0, 1, 2])
 
     def test_epoch_mismatch_forces_fallback(self):
         store = GraphMetadataStore()

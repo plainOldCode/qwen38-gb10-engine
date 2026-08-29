@@ -19,8 +19,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from engine.q38_gb10.evidence import redact, write_artifact
+from engine.q38_gb10.evidence import redact, sha256_text, write_artifact
 from engine.q38_gb10.errors import EngineError
+from engine.q38_gb10.metrics import parse_prometheus
 from engine.q38_gb10.profiles import EngineProfile
 
 
@@ -67,6 +68,7 @@ def reference_environment(profile: EngineProfile, *, host: str, port: int, dist_
         "DIST_PORT": str(dist_port),
         "CONTEXT_LENGTH": str(profile.context_length),
         "MAX_RUNNING_REQUESTS": str(profile.max_running_requests),
+        "Q38_STATE_SLOT_CAPACITY": str(profile.effective_state_slot_capacity),
         "MEM_FRACTION_STATIC": str(profile.mem_fraction_static),
         "CHUNKED_PREFILL_SIZE": str(profile.chunked_prefill_size),
         "ATTENTION_BACKEND": profile.attention_backend,
@@ -77,6 +79,8 @@ def reference_environment(profile: EngineProfile, *, host: str, port: int, dist_
         "SPEC_TOPK": str(profile.speculative_eagle_topk),
         "SPEC_DRAFT": str(profile.speculative_num_draft_tokens),
         "SPECULATIVE_ATTENTION_MODE": profile.speculative_attention_mode,
+        "SPEC_ACCEPT_THRESHOLD_SINGLE": str(profile.speculative_accept_threshold_single),
+        "SPEC_ACCEPT_THRESHOLD_ACC": str(profile.speculative_accept_threshold_acc),
         "SPEC_USE_REJECTION_SAMPLING": "1" if profile.speculative_rejection_sampling else "0",
         "ENABLE_DECODE_GRAPHS": "1" if profile.decode_graph else "0",
         "CUDA_GRAPH_BS": " ".join(str(value) for value in profile.cuda_graph_bs_decode),
@@ -266,7 +270,8 @@ def endpoint_status(*, base_url: str, api_key: str | None = None, timeout: float
             body = response.read().decode("utf-8", errors="replace")
             data = json.loads(body) if body else {}
             load = _load_status(base_url=base_url, api_key=api_key, timeout=timeout)
-            return {"ready": True, "http_status": response.status, "models": data.get("data", []), "load": load}
+            metrics = _metrics_status(base_url=base_url, api_key=api_key, timeout=timeout)
+            return {"ready": True, "http_status": response.status, "models": data.get("data", []), "load": load, "metrics": metrics}
     except urllib.error.HTTPError as exc:
         return {"ready": False, "http_status": exc.code, "error": str(exc)}
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
@@ -285,6 +290,35 @@ def _load_status(*, base_url: str, api_key: str | None, timeout: float) -> Any:
             return value
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError):
         return None
+
+
+def _metrics_status(*, base_url: str, api_key: str | None, timeout: float) -> dict[str, Any]:
+    """Fetch a bounded scalar view of the provider metrics endpoint."""
+
+    normalized = base_url.rstrip("/")
+    root = normalized[:-3] if normalized.endswith("/v1") else normalized
+    request = urllib.request.Request(root + "/metrics", method="GET")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            text = response.read().decode("utf-8", errors="replace")
+        values = parse_prometheus(text)
+        selected = {
+            name: value
+            for name, value in values.items()
+            if any(fragment in name.lower() for fragment in (
+                "token_zero", "quarantine", "accept", "cache_hit", "eager_fallback", "state_slot", "queue", "ttft",
+            ))
+        }
+        return {
+            "available": True,
+            "sample_count": len(values),
+            "selected": selected,
+            "text_sha256": sha256_text(text),
+        }
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+        return {"available": False, "error": str(exc)}
 
 
 def infer_generation_state(log_file: Path | str | None = None) -> str:

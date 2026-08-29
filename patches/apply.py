@@ -10,8 +10,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from engine.q38_gb10.errors import PatchError
 from patches.queue import verify_queue
 
 
@@ -32,4 +37,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, PatchError, ValueError) as exc:
+        print(f"patch queue: {exc}", file=sys.stderr)
+        raise SystemExit(2)

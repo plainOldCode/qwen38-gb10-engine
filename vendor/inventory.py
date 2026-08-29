@@ -44,7 +44,7 @@ def inventory(root: Path) -> dict[str, Any]:
         files.append({"path": relative, "bytes": size, "sha256": digest})
     diff = _git(root, "diff", "--no-ext-diff", "--binary")
     untracked = _git(root, "ls-files", "--others", "--exclude-standard")
-    return {
+    document = {
         "schema": 1,
         "root": str(root),
         "file_count": len(files),
@@ -55,6 +55,12 @@ def inventory(root: Path) -> dict[str, Any]:
             "untracked": (untracked or "").splitlines(),
         },
     }
+    # This digest is independent of the absolute checkout path and can be
+    # compared directly with a worker inventory in a paired-rank manifest.
+    document["inventory_sha256"] = hashlib.sha256(
+        json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return document
 
 
 def main() -> int:

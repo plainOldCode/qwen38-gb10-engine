@@ -22,6 +22,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
+# Running ``python evals/bang_loop_repro.py`` must work without requiring the
+# caller to pre-set PYTHONPATH (the container entrypoint uses this form).
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from engine.q38_gb10.canary import RawTokenCanary
 from engine.q38_gb10.evidence import Metrics, observation_payload, sha256_text, write_artifact
 
@@ -50,6 +55,7 @@ class Workload:
     cycles: int = 100
     thinking: bool = True
     tools: bool = True
+    raw_token_probe: bool = True
 
     def prompt(self, *, cycle: int, fresh: bool = False) -> str:
         # The repeated body is synthetic and public. A cycle marker prevents
@@ -81,6 +87,23 @@ class Workload:
         ]
 
 
+LIFECYCLE_VARIANTS = (
+    "normal-completion",
+    "disconnect",
+    "abort",
+    "retract",
+    "immediate-retry",
+    "cache-eviction",
+    "c4-to-c1",
+    "effective-max-to-c1",
+    "tracking-boundary",
+    "page-boundary",
+)
+
+
+_TOKENIZER_CACHE: dict[str, Any] = {}
+
+
 def _token_count(text: str) -> tuple[int, bool]:
     """Return exact count when a local tokenizer is available, estimate otherwise."""
 
@@ -89,7 +112,10 @@ def _token_count(text: str) -> tuple[int, bool]:
         try:
             from transformers import AutoTokenizer  # type: ignore
 
-            tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True, trust_remote_code=True)
+            tokenizer = _TOKENIZER_CACHE.get(model_path)
+            if tokenizer is None:
+                tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True, trust_remote_code=True)
+                _TOKENIZER_CACHE[model_path] = tokenizer
             return len(tokenizer.encode(text, add_special_tokens=False)), True
         except Exception:
             pass
@@ -131,11 +157,28 @@ def _extract_token_ids(payload: Mapping[str, Any]) -> list[int]:
         value = payload.get(key)
         if isinstance(value, list) and all(isinstance(item, int) for item in value):
             return [int(item) for item in value]
+    top_meta = payload.get("meta_info")
+    if isinstance(top_meta, dict):
+        for key in ("output_ids", "token_ids", "generated_token_ids"):
+            value = top_meta.get(key)
+            if isinstance(value, list) and all(isinstance(item, int) for item in value):
+                return [int(item) for item in value]
     ids: list[int] = []
     for choice in payload.get("choices", []) if isinstance(payload.get("choices"), list) else []:
         if not isinstance(choice, dict):
             continue
         logprobs = choice.get("logprobs")
+        direct_ids_found = False
+        for key in ("token_ids", "output_ids"):
+            value = choice.get(key)
+            if isinstance(value, list) and all(isinstance(item, int) for item in value):
+                ids.extend(int(item) for item in value)
+                direct_ids_found = True
+        meta_info = choice.get("meta_info")
+        if not direct_ids_found and isinstance(meta_info, dict):
+            value = meta_info.get("output_ids", meta_info.get("token_ids"))
+            if isinstance(value, list) and all(isinstance(item, int) for item in value):
+                ids.extend(int(item) for item in value)
         if isinstance(logprobs, dict):
             for item in logprobs.get("content", []) if isinstance(logprobs.get("content"), list) else []:
                 if isinstance(item, dict):
@@ -145,12 +188,58 @@ def _extract_token_ids(payload: Mapping[str, Any]) -> list[int]:
     return ids
 
 
+def _response_evidence(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep bounded logits/logprob and timing metadata at the raw boundary."""
+
+    choices = payload.get("choices") if isinstance(payload.get("choices"), list) else []
+    first = choices[0] if choices and isinstance(choices[0], dict) else {}
+    logprobs = first.get("logprobs")
+    if isinstance(logprobs, dict) and isinstance(logprobs.get("content"), list):
+        logprobs = dict(logprobs)
+        logprobs["content"] = logprobs["content"][:64]
+    evidence: dict[str, Any] = {
+        "finish_reason": first.get("finish_reason"),
+        "logprobs": logprobs,
+        "usage": payload.get("usage"),
+    }
+    meta = payload.get("meta_info")
+    if isinstance(meta, dict):
+        output_ids = meta.get("output_ids")
+        if isinstance(output_ids, list):
+            # Keep enough context to identify the first divergence without
+            # embedding an entire private completion in every cycle artifact.
+            output_ids = output_ids[:64]
+        evidence["meta_info"] = {
+            key: meta[key]
+            for key in (
+                "prompt_tokens",
+                "completion_tokens",
+                "cached_tokens",
+                "cache_hit_tokens",
+                "output_ids",
+            )
+            if key in meta
+        }
+        if "output_ids" in evidence["meta_info"]:
+            evidence["meta_info"]["output_ids"] = output_ids
+    return evidence
+
+
 class OpenAIStreamClient:
-    def __init__(self, base_url: str, *, model: str = DEFAULT_MODEL, api_key: str | None = None, timeout: float = 600.0):
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        model: str = DEFAULT_MODEL,
+        api_key: str | None = None,
+        timeout: float = 600.0,
+        raw_token_probe: bool = True,
+    ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
+        self.raw_token_probe = raw_token_probe
 
     def complete(self, messages: list[dict[str, str]], *, thinking: bool, tools: bool, max_tokens: int) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -159,13 +248,22 @@ class OpenAIStreamClient:
             "temperature": 0,
             "top_p": 1,
             "max_tokens": max_tokens,
-            "stream": True,
+            "stream": not self.raw_token_probe,
             "logprobs": True,
             "top_logprobs": 0,
             "enable_thinking": thinking,
             "preserve_thinking": thinking,
             "seed": 20260829,
         }
+        if self.raw_token_probe:
+            # SGLang intentionally rejects return_token_ids with streaming.
+            # The non-stream debug request is the authoritative pre-parser
+            # token boundary; a separate streaming smoke suite covers wire
+            # streaming semantics.
+            body["return_token_ids"] = True
+            body["return_meta_info"] = True
+        else:
+            body["stream_options"] = {"include_usage": True}
         if tools:
             body["tools"] = [TOOL]
             body["tool_choice"] = "auto"
@@ -174,7 +272,10 @@ class OpenAIStreamClient:
             self.base_url + "/chat/completions",
             data=encoded,
             method="POST",
-            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json" if self.raw_token_probe else "text/event-stream",
+            },
         )
         if self.api_key:
             request.add_header("Authorization", f"Bearer {self.api_key}")
@@ -184,20 +285,46 @@ class OpenAIStreamClient:
         token_ids: list[int] = []
         chunks = 0
         finish_reason = None
+        completion_tokens = None
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                for chunk in _iter_sse(response):
-                    chunks += 1
-                    token_ids.extend(_extract_token_ids(chunk))
-                    for choice in chunk.get("choices", []) if isinstance(chunk.get("choices"), list) else []:
-                        if not isinstance(choice, dict):
-                            continue
-                        finish_reason = choice.get("finish_reason") or finish_reason
-                        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
-                        if isinstance(delta.get("content"), str):
-                            text_parts.append(delta["content"])
-                        if isinstance(delta.get("reasoning_content"), str):
-                            reasoning_parts.append(delta["reasoning_content"])
+                if self.raw_token_probe:
+                    payload = json.loads(response.read().decode("utf-8", errors="replace"))
+                    chunks = 1
+                    token_ids.extend(_extract_token_ids(payload))
+                    choices = payload.get("choices", []) if isinstance(payload, dict) else []
+                    if choices and isinstance(choices[0], dict):
+                        message = choices[0].get("message", {})
+                        if isinstance(message, dict):
+                            if isinstance(message.get("content"), str):
+                                text_parts.append(message["content"])
+                            if isinstance(message.get("reasoning_content"), str):
+                                reasoning_parts.append(message["reasoning_content"])
+                        finish_reason = choices[0].get("finish_reason")
+                    usage = payload.get("usage") if isinstance(payload, dict) else None
+                    if isinstance(usage, dict):
+                        completion_tokens = usage.get("completion_tokens")
+                    response_evidence = _response_evidence(payload if isinstance(payload, dict) else {})
+                else:
+                    response_evidence = {}
+                    chunks_iter = _iter_sse(response)
+                    for chunk in chunks_iter:
+                        chunks += 1
+                        token_ids.extend(_extract_token_ids(chunk))
+                        usage = chunk.get("usage") if isinstance(chunk, dict) else None
+                        if isinstance(usage, dict):
+                            completion_tokens = usage.get("completion_tokens")
+                        for choice in chunk.get("choices", []) if isinstance(chunk.get("choices"), list) else []:
+                            if not isinstance(choice, dict):
+                                continue
+                            finish_reason = choice.get("finish_reason") or finish_reason
+                            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                            if isinstance(delta.get("content"), str):
+                                text_parts.append(delta["content"])
+                            if isinstance(delta.get("reasoning_content"), str):
+                                reasoning_parts.append(delta["reasoning_content"])
+                        if isinstance(chunk, dict) and len(response_evidence) == 0:
+                            response_evidence = _response_evidence(chunk)
         except urllib.error.HTTPError as exc:
             details = exc.read().decode("utf-8", errors="replace")[:1000]
             raise RuntimeError(f"HTTP {exc.code}: {details}") from exc
@@ -208,6 +335,8 @@ class OpenAIStreamClient:
             "token_ids": token_ids,
             "chunks": chunks,
             "finish_reason": finish_reason,
+            "completion_tokens": completion_tokens,
+            "response_evidence": response_evidence,
             "elapsed_s": elapsed,
         }
 
@@ -232,6 +361,7 @@ def workload_manifest(workload: Workload) -> dict[str, Any]:
         "tools": workload.tools,
         "seed": 20260829,
         "expected_sequence": ["C1", "C2", "C1"],
+        "transport": "raw-token-probe-nonstream" if workload.raw_token_probe else "openai-streaming",
     }
 
 
@@ -240,6 +370,25 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
     canary = RawTokenCanary(zero_token_id=0)
     metrics = Metrics()
     raw_token_ids_observable = False
+    completed_cycles = 0
+
+    def write_summary(status: str) -> None:
+        if not output_dir:
+            return
+        write_artifact(
+            output_dir,
+            "bang-001-summary.json",
+            {
+                "manifest": manifest,
+                "requested_cycles": workload.cycles,
+                "completed_cycles": completed_cycles,
+                "metrics": metrics.snapshot(),
+                "detections": canary.detections,
+                "raw_token_ids_observable": raw_token_ids_observable,
+                "status": status,
+                "correctness_interpretation": "raw-token gate is unobservable" if not raw_token_ids_observable else "raw-token gate observed",
+            },
+        )
     if output_dir:
         write_artifact(output_dir, "bang-001-manifest.json", manifest)
     for cycle in range(workload.cycles):
@@ -262,41 +411,68 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
             }
             for future in as_completed(futures):
                 label = futures[future]
-                response = future.result()
+                try:
+                    response = future.result()
+                except Exception as exc:
+                    metrics.inc("request_errors")
+                    if output_dir:
+                        write_artifact(
+                            output_dir,
+                            f"bang-001-error-{cycle:04d}-{label}.json",
+                            {"cycle": cycle, "member": label, "error": f"{type(exc).__name__}: {exc}"},
+                        )
+                    print(f"BANG-001 request failed at cycle={cycle} member={label}; stop", file=sys.stderr)
+                    write_summary("fail")
+                    return 1
                 responses[label] = response
                 raw_token_ids_observable = raw_token_ids_observable or bool(response.get("token_ids"))
                 observation = canary.observe(
                     f"bang-001:{cycle}:{label}",
                     response.get("token_ids", ()),
-                    metadata={"cycle": cycle, "member": label},
+                    metadata={"cycle": cycle, "member": label, "response": response.get("response_evidence", {})},
                 )
                 if observation.corrupted:
                     metrics.inc("raw_token_zero_detections")
                     if output_dir:
                         write_artifact(output_dir, f"bang-001-divergence-{cycle:04d}.json", observation_payload(observation))
                     print(f"BANG-001 divergence at cycle={cycle} member={label}; stop", file=sys.stderr)
+                    write_summary("fail")
                     return 1
         # The third C1 request is intentionally serialized after C2 completion
         # to exercise the C2 -> C1 compaction transition.
-        c1_after = client.complete(
-            workload.messages(cycle=cycle, fresh=False),
-            thinking=workload.thinking,
-            tools=workload.tools,
-            max_tokens=workload.output_tokens,
-        )
+        try:
+            c1_after = client.complete(
+                workload.messages(cycle=cycle, fresh=False),
+                thinking=workload.thinking,
+                tools=workload.tools,
+                max_tokens=workload.output_tokens,
+            )
+        except Exception as exc:
+            metrics.inc("request_errors")
+            if output_dir:
+                write_artifact(
+                    output_dir,
+                    f"bang-001-error-{cycle:04d}-c1-after.json",
+                    {"cycle": cycle, "member": "c1-after", "error": f"{type(exc).__name__}: {exc}"},
+                )
+            print(f"BANG-001 request failed at cycle={cycle} member=c1-after; stop", file=sys.stderr)
+            write_summary("fail")
+            return 1
         responses["c1-after"] = c1_after
         raw_token_ids_observable = raw_token_ids_observable or bool(c1_after.get("token_ids"))
         observation = canary.observe(
             f"bang-001:{cycle}:c1-after",
             c1_after.get("token_ids", ()),
-            metadata={"cycle": cycle, "member": "c1-after"},
+            metadata={"cycle": cycle, "member": "c1-after", "response": c1_after.get("response_evidence", {})},
         )
         if observation.corrupted:
             metrics.inc("raw_token_zero_detections")
             if output_dir:
                 write_artifact(output_dir, f"bang-001-divergence-{cycle:04d}-after.json", observation_payload(observation))
             print(f"BANG-001 divergence at cycle={cycle} member=c1-after; stop", file=sys.stderr)
+            write_summary("fail")
             return 1
+        completed_cycles += 1
         metrics.observe("cycle_elapsed_s", time.monotonic() - started)
         if output_dir:
             write_artifact(
@@ -313,19 +489,10 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
             )
         print(f"cycle={cycle + 1}/{workload.cycles} elapsed={metrics.samples['cycle_elapsed_s'][-1]:.2f}s")
     if output_dir:
-        write_artifact(
-            output_dir,
-            "bang-001-summary.json",
-            {
-                "manifest": manifest,
-                "metrics": metrics.snapshot(),
-                "detections": canary.detections,
-                "raw_token_ids_observable": raw_token_ids_observable,
-                "correctness_interpretation": "raw-token gate is unobservable" if not raw_token_ids_observable else "raw-token gate observed",
-            },
-        )
+        write_summary("pass" if raw_token_ids_observable and canary.detections == 0 else "unobservable")
     if not raw_token_ids_observable:
         print("warning: endpoint exposed no raw token IDs; zero detections are not a correctness pass", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -339,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-tokens", type=int, default=128)
     parser.add_argument("--no-thinking", action="store_true")
     parser.add_argument("--no-tools", action="store_true")
+    parser.add_argument("--streaming", action="store_true", help="exercise streaming transport; raw token IDs are then provider-unobservable")
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
@@ -353,13 +521,19 @@ def main(argv: list[str] | None = None) -> int:
         cycles=args.cycles,
         thinking=not args.no_thinking,
         tools=not args.no_tools,
+        raw_token_probe=not args.streaming,
     )
     manifest = workload_manifest(workload)
     if not args.execute:
         print(json.dumps({"mode": "dry-run", "manifest": manifest}, indent=2, sort_keys=True))
         return 0
     api_key = args.api_key or os.environ.get("Q38_API_KEY")
-    client = OpenAIStreamClient(args.base_url, model=args.model, api_key=api_key)
+    client = OpenAIStreamClient(
+        args.base_url,
+        model=args.model,
+        api_key=api_key,
+        raw_token_probe=workload.raw_token_probe,
+    )
     return run(workload, client=client, output_dir=args.output_dir)
 
 

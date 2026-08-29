@@ -25,6 +25,25 @@ class RuntimeAdapterTests(unittest.TestCase):
             runtime.replay_graph(capture_bucket=2, state_epoch=4, metadata_version=metadata.metadata_version)
         self.assertEqual(runtime.metrics.counters["eager_fallbacks"], 1)
 
+    def test_snapshot_selects_first_corrupt_observation(self):
+        runtime = EngineRuntime(state_capacity=1)
+        runtime.begin_request("r1", prefix="p", prefix_length=1)
+        runtime.observe_raw_tokens("r1", [4, 8])
+        runtime.observe_raw_tokens("r1", [7, 0, 9])
+        self.assertEqual(runtime.snapshot()["canary"]["first_divergence"]["first_zero_index"], 1)
+
+    def test_acceptance_counters_preserve_fractional_provider_values(self):
+        runtime = EngineRuntime(state_capacity=1)
+        runtime.record_acceptance(accepted_tokens=2.05, drafted_tokens=5.0)
+        self.assertAlmostEqual(runtime.metrics.counters["speculative_accepted_tokens"], 2.05)
+        self.assertIn("speculative_accepted_tokens_total 2.05", runtime.metrics.prometheus_text())
+
+    def test_state_counters_are_exported_as_counters(self):
+        runtime = EngineRuntime(state_capacity=1)
+        runtime.begin_request("r1", prefix="p", prefix_length=1)
+        text = runtime.metrics.prometheus_text()
+        self.assertIn("q38_engine_state_acquires_total 1", text)
+
 
 if __name__ == "__main__":
     unittest.main()

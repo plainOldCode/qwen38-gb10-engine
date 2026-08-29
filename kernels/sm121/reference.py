@@ -3,7 +3,33 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Iterable, Sequence
+
+
+@dataclass(frozen=True)
+class QSAFixture:
+    """Small phase fixture shared by prefill/decode/NEXTN verification tests."""
+
+    phase: str
+    batch_size: int
+    query_rows: int
+    kv_rows: int
+    selected_k: int
+    cu_seqlens: tuple[int, ...]
+
+    def validate(self) -> "QSAFixture":
+        if self.phase not in {"prefill", "decode", "verify"}:
+            raise ValueError("phase must be prefill, decode, or verify")
+        if min(self.batch_size, self.query_rows, self.kv_rows, self.selected_k) < 1:
+            raise ValueError("QSA fixture dimensions must be positive")
+        if len(self.cu_seqlens) != self.batch_size + 1:
+            raise ValueError("fixture cu_seqlens must have batch_size + 1 entries")
+        if self.cu_seqlens[0] != 0 or self.cu_seqlens[-1] != self.query_rows:
+            raise ValueError("fixture cu_seqlens must cover all query rows")
+        if any(left > right for left, right in zip(self.cu_seqlens, self.cu_seqlens[1:])):
+            raise ValueError("fixture cu_seqlens must be monotonic")
+        return self
 
 
 def validate_qsa_metadata(
@@ -12,6 +38,7 @@ def validate_qsa_metadata(
     seq_lens: Sequence[int],
     selected_indices: Sequence[Sequence[int]],
     kv_rows: int,
+    query_rows: int | None = None,
 ) -> None:
     """Validate integer ownership/boundary metadata before a kernel call."""
 
@@ -19,13 +46,22 @@ def validate_qsa_metadata(
         raise ValueError("cu_seqlens must start at zero")
     if any(int(a) > int(b) for a, b in zip(cu_seqlens, cu_seqlens[1:])):
         raise ValueError("cu_seqlens must be monotonic")
-    if len(seq_lens) != len(selected_indices):
-        raise ValueError("seq_lens and selected_indices batch lengths differ")
-    if cu_seqlens[-1] != len(seq_lens):
-        raise ValueError("cu_seqlens terminal value must equal live batch size")
-    for length, indices in zip(seq_lens, selected_indices):
+    expected_query_rows = len(seq_lens) if query_rows is None else int(query_rows)
+    if expected_query_rows < 1:
+        raise ValueError("query_rows must be positive")
+    if len(selected_indices) != expected_query_rows:
+        raise ValueError("selected_indices must contain one row per packed query")
+    batch = len(cu_seqlens) - 1
+    if query_rows is None and batch != len(seq_lens):
+        raise ValueError("cu_seqlens must contain one boundary pair per query")
+    if query_rows is not None and len(seq_lens) not in {batch, expected_query_rows}:
+        raise ValueError("seq_lens must describe either packed queries or request batch")
+    if cu_seqlens[-1] != expected_query_rows:
+        raise ValueError("cu_seqlens terminal value must equal the packed query-row count")
+    for length in seq_lens:
         if length < 0:
             raise ValueError("sequence length must not be negative")
+    for indices in selected_indices:
         if any(index < 0 or index >= kv_rows for index in indices):
             raise ValueError("selected KV row is outside the physical pool")
 

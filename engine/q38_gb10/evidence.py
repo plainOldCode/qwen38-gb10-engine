@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import time
 from dataclasses import asdict
 from pathlib import Path
+from threading import RLock
 from typing import Any, Iterable, Mapping
 
 from .canary import TokenObservation
@@ -40,25 +42,85 @@ class Metrics:
     """Process-local counters/gauges; Prometheus export can wrap this later."""
 
     def __init__(self):
-        self.counters: dict[str, int] = {}
+        self.counters: dict[str, int | float] = {}
         self.gauges: dict[str, float] = {}
         self.samples: dict[str, list[float]] = {}
+        self._lock = RLock()
 
-    def inc(self, name: str, value: int = 1) -> None:
-        self.counters[name] = self.counters.get(name, 0) + int(value)
+    def inc(self, name: str, value: int | float = 1) -> None:
+        with self._lock:
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError("metric increment must be finite")
+            total = float(self.counters.get(name, 0)) + number
+            # Keep integral counters pleasant to read while preserving the
+            # fractional acceptance values emitted by NEXTN diagnostics.
+            self.counters[name] = int(total) if total.is_integer() else total
 
     def set(self, name: str, value: float) -> None:
-        self.gauges[name] = float(value)
+        with self._lock:
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                raise ValueError("metric gauge must be finite")
+            self.gauges[name] = numeric
+
+    def set_counter(self, name: str, value: int | float) -> None:
+        """Set an imported monotonically increasing counter exactly.
+
+        Runtime adapters use this for counters owned by a scheduler/state
+        coordinator.  ``inc`` remains the normal API for local events.
+        """
+
+        with self._lock:
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                raise ValueError("metric counter must be finite")
+            self.counters[name] = int(numeric) if numeric.is_integer() else numeric
 
     def observe(self, name: str, value: float) -> None:
-        self.samples.setdefault(name, []).append(float(value))
+        with self._lock:
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                raise ValueError("metric sample must be finite")
+            self.samples.setdefault(name, []).append(numeric)
 
     def snapshot(self) -> dict[str, Any]:
-        return {
-            "counters": dict(sorted(self.counters.items())),
-            "gauges": dict(sorted(self.gauges.items())),
-            "samples": {key: list(values) for key, values in sorted(self.samples.items())},
-        }
+        with self._lock:
+            return {
+                "counters": dict(sorted(self.counters.items())),
+                "gauges": dict(sorted(self.gauges.items())),
+                "samples": {key: list(values) for key, values in sorted(self.samples.items())},
+            }
+
+    def prometheus_text(self, *, namespace: str = "q38_engine") -> str:
+        """Render counters/gauges and sample summaries for an HTTP metrics hook."""
+
+        def metric_name(name: str) -> str:
+            return re.sub(r"[^a-zA-Z0-9_:]", "_", name)
+
+        with self._lock:
+            def format_number(value: int | float) -> str:
+                numeric = float(value)
+                return str(int(numeric)) if numeric.is_integer() else str(numeric)
+
+            lines: list[str] = []
+            for name, value in sorted(self.counters.items()):
+                full = f"{namespace}_{metric_name(name)}_total"
+                lines.extend((f"# TYPE {full} counter", f"{full} {format_number(value)}"))
+            for name, value in sorted(self.gauges.items()):
+                full = f"{namespace}_{metric_name(name)}"
+                lines.extend((f"# TYPE {full} gauge", f"{full} {format_number(value)}"))
+            for name, values in sorted(self.samples.items()):
+                if not values:
+                    continue
+                full = f"{namespace}_{metric_name(name)}"
+                lines.extend((
+                    f"# TYPE {full}_last gauge",
+                    f"{full}_last {values[-1]}",
+                    f"# TYPE {full}_count counter",
+                    f"{full}_count {len(values)}",
+                ))
+            return "\n".join(lines) + ("\n" if lines else "")
 
 
 def write_artifact(directory: Path | str, name: str, payload: Mapping[str, Any]) -> Path:

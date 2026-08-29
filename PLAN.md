@@ -1,6 +1,6 @@
 # Qwen3.8 GB10 Engine Plan
 
-Status: implementation in progress (control-plane and harness slice)
+Status: implementation in progress (control-plane, integration hooks, harness, and evidence tooling; live release gates open)
 Last updated: 2026-08-29  
 Initial target: Qwen3.8-Flash-Next on 2 x DGX Spark (GB10 / SM121), TP=2
 

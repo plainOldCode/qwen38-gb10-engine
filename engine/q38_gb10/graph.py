@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from threading import RLock
-from typing import Iterable
+from typing import Any, Iterable
 
 from .errors import StateError
 
@@ -28,6 +28,32 @@ class GraphMetadata:
     target_commit_lengths: tuple[int, ...] = ()
     sentinel: int = -1
 
+    @property
+    def header(self) -> dict[str, int]:
+        """Fixed-width header copied alongside the graph input buffers."""
+
+        return {
+            "capture_bucket": self.capture_bucket,
+            "live_batch_size": self.live_batch_size,
+            "metadata_version": self.metadata_version,
+            "state_epoch": self.state_epoch,
+        }
+
+    def device_payload(self) -> dict[str, Any]:
+        """Return the complete padded payload expected by a device adapter."""
+
+        return {
+            "header": self.header,
+            "request_slots": self.request_slots,
+            "qsa_cu_seqlens": self.qsa_cu_seqlens,
+            "positions": self.positions,
+            "kv_row_ids": self.kv_row_ids,
+            "mamba_slots": self.mamba_slots,
+            "draft_positions": self.draft_positions,
+            "target_commit_lengths": self.target_commit_lengths,
+            "sentinel": self.sentinel,
+        }
+
     def validate(self) -> "GraphMetadata":
         if self.capture_bucket < 1:
             raise GraphMetadataMismatch("capture bucket must be positive")
@@ -49,6 +75,14 @@ class GraphMetadata:
             values = getattr(self, name)
             if values and len(values) != self.capture_bucket:
                 raise GraphMetadataMismatch(f"{name} must be padded to capture bucket")
+        if self.qsa_cu_seqlens and self.qsa_cu_seqlens[0] != self.sentinel:
+            live_boundaries = self.qsa_cu_seqlens[: self.live_batch_size + 1]
+            if not live_boundaries or live_boundaries[0] != 0:
+                raise GraphMetadataMismatch("qsa_cu_seqlens must start at zero")
+            if any(left > right for left, right in zip(live_boundaries, live_boundaries[1:])):
+                raise GraphMetadataMismatch("qsa_cu_seqlens live boundaries must be monotonic")
+            if any(value != self.sentinel for value in self.qsa_cu_seqlens[self.live_batch_size + 1 :]):
+                raise GraphMetadataMismatch("qsa_cu_seqlens padding must use the sentinel")
         return self
 
 

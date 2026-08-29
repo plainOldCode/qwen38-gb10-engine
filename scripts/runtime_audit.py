@@ -13,7 +13,7 @@ from pathlib import Path
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path)
-    parser.add_argument("--image", default=os.environ.get("Q38_IMAGE", "qwen38-flashnext-dspark:local"))
+    parser.add_argument("--image", default=os.environ.get("Q38_IMAGE", "qwen38-gb10-engine:local"))
     parser.add_argument("--artifact-dir", type=Path)
     args = parser.parse_args()
     command = [sys.executable, "-m", "engine.q38_gb10.cli", "audit", "--image", args.image]

@@ -15,4 +15,7 @@ authors = [{name = "SeungKun Shim", email = "nodelay@gmail.com"}]
 q38-engine = "engine.q38_gb10.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["engine*", "runtime*", "patches*"]
+include = ["engine*", "runtime*", "patches*", "kernels*", "evals*", "vendor*", "profiles*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.md"]

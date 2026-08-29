@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field, replace
+from importlib.resources import files as resource_files
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -19,7 +20,12 @@ from .errors import ProfileError
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_PROFILE_DIR = REPO_ROOT / "profiles"
+_SOURCE_PROFILE_DIR = REPO_ROOT / "profiles"
+try:
+    _PACKAGED_PROFILE_DIR = Path(str(resource_files("profiles")))
+except (ModuleNotFoundError, TypeError):  # source checkout without package metadata
+    _PACKAGED_PROFILE_DIR = _SOURCE_PROFILE_DIR
+DEFAULT_PROFILE_DIR = _SOURCE_PROFILE_DIR if _SOURCE_PROFILE_DIR.exists() else _PACKAGED_PROFILE_DIR
 NATIVE_CONTEXT = 262_144
 PROFILES = (
     "a0-oracle",
@@ -51,11 +57,16 @@ class EngineProfile:
     radix_reuse: bool
     target_kv_cache: str
     draft_kv_cache: str
+    state_slot_capacity: int | None = None
     speculative_num_steps: int = 3
     speculative_eagle_topk: int = 1
     speculative_num_draft_tokens: int = 4
     speculative_attention_mode: str = "prefill"
     speculative_rejection_sampling: bool = False
+    # Mia's production recipe keeps both NEXTN acceptance thresholds at 1.0.
+    # They are profile-owned so an A/B run cannot inherit a stale shell value.
+    speculative_accept_threshold_single: float = 1.0
+    speculative_accept_threshold_acc: float = 1.0
     attention_backend: str = "flashinfer"
     sampling_backend: str = "flashinfer"
     reasoning_parser: str = "auto"
@@ -82,6 +93,18 @@ class EngineProfile:
     def native_context(self) -> bool:
         return self.context_length <= NATIVE_CONTEXT
 
+    @property
+    def effective_state_slot_capacity(self) -> int:
+        """Capacity reserved for persistent GDN/draft state.
+
+        A profile may reserve fewer slots than the admission ceiling when a
+        future runtime has a separate state-pool limit.  The initial profiles
+        intentionally use the request ceiling until measured capacity is
+        available.
+        """
+
+        return self.state_slot_capacity if self.state_slot_capacity is not None else self.max_running_requests
+
     def validate(self) -> "EngineProfile":
         if not self.name:
             raise ProfileError("profile name must not be empty")
@@ -95,6 +118,8 @@ class EngineProfile:
             raise ProfileError("mem_fraction_static must be in [0.1, 0.99]")
         if self.max_running_requests < 1:
             raise ProfileError("max_running_requests must be positive")
+        if self.state_slot_capacity is not None and not 1 <= self.state_slot_capacity <= self.max_running_requests:
+            raise ProfileError("state_slot_capacity must be in [1, max_running_requests]")
         if self.nnodes != 2 or self.tp_size != 2:
             raise ProfileError("the first engine release is fixed to TP=2 across two nodes")
         if self.gpu_clock_mhz != 2000:
@@ -109,6 +134,12 @@ class EngineProfile:
             raise ProfileError("speculative step/token counts must be positive")
         if self.speculative_eagle_topk != 1:
             raise ProfileError("Qwen NEXTN production path currently supports eagle topk=1")
+        for name, value in (
+            ("speculative_accept_threshold_single", self.speculative_accept_threshold_single),
+            ("speculative_accept_threshold_acc", self.speculative_accept_threshold_acc),
+        ):
+            if not 0.0 <= value <= 1.0:
+                raise ProfileError(f"{name} must be in [0, 1]")
         if self.speculative and self.speculative_num_draft_tokens < self.speculative_num_steps:
             raise ProfileError("draft token capacity must cover speculative steps")
         if not self.decode_graph and self.cuda_graph_bs_decode:
@@ -129,6 +160,7 @@ class EngineProfile:
             "served_model_name": self.served_model_name,
             "context_length": self.context_length,
             "max_running_requests": self.max_running_requests,
+            "state_slot_capacity": self.effective_state_slot_capacity,
             "mem_fraction_static": self.mem_fraction_static,
             "chunked_prefill_size": self.chunked_prefill_size,
             "decode_graph": self.decode_graph,
@@ -141,6 +173,8 @@ class EngineProfile:
             "speculative_num_draft_tokens": self.speculative_num_draft_tokens if self.speculative else 0,
             "speculative_attention_mode": self.speculative_attention_mode if self.speculative else "off",
             "speculative_rejection_sampling": self.speculative_rejection_sampling if self.speculative else False,
+            "speculative_accept_threshold_single": self.speculative_accept_threshold_single if self.speculative else 0.0,
+            "speculative_accept_threshold_acc": self.speculative_accept_threshold_acc if self.speculative else 0.0,
             "attention_backend": self.attention_backend,
             "sampling_backend": self.sampling_backend,
             "reasoning_parser": self.reasoning_parser,
@@ -190,12 +224,14 @@ class EngineProfile:
             "--sampling-backend", self.sampling_backend,
             "--reasoning-parser", self.reasoning_parser,
             "--tool-call-parser", self.tool_call_parser,
-            "--enable-metrics",
-            "--enable-cache-report",
             "--disable-prefill-cuda-graph",
             "--host", host,
             "--port", str(port),
         ]
+        if self.enable_metrics:
+            args.append("--enable-metrics")
+        if self.enable_cache_report:
+            args.append("--enable-cache-report")
         if self.target_kv_cache == "nvfp4":
             args += ["--kv-cache-dtype", "nvfp4"]
         else:
@@ -207,6 +243,8 @@ class EngineProfile:
                 "--speculative-eagle-topk", str(self.speculative_eagle_topk),
                 "--speculative-num-draft-tokens", str(self.speculative_num_draft_tokens),
                 "--speculative-attention-mode", self.speculative_attention_mode,
+                "--speculative-accept-threshold-single", str(self.speculative_accept_threshold_single),
+                "--speculative-accept-threshold-acc", str(self.speculative_accept_threshold_acc),
             ]
             if self.speculative_rejection_sampling:
                 args.append("--speculative-use-rejection-sampling")
@@ -242,7 +280,9 @@ def _coerce(raw: Mapping[str, Any], *, profile_dir: Path) -> EngineProfile:
     )
     values["extra_args"] = tuple(str(x) for x in values.get("extra_args", ()))
     values.setdefault("model_path", "/root/.cache/huggingface/hub/models--RadixArk--Qwen3.8-Flash-Next-NVFP4/snapshots/7b719225242aacd3dbd3f9407468c2ee9a9d2594")
-    values.setdefault("image", os.environ.get("Q38_IMAGE", "qwen38-gb10-engine:local"))
+    # Environment deployment overrides are applied only by ``resolve_profile``;
+    # loading a versioned JSON profile must remain deterministic.
+    values.setdefault("image", "qwen38-gb10-engine:local")
     values.setdefault("model_id", "RadixArk/Qwen3.8-Flash-Next-NVFP4")
     values.setdefault("served_model_name", "Qwen3.8-Flash-Next-NVFP4")
     values.setdefault("nnodes", 2)

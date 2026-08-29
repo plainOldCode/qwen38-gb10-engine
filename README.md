@@ -3,12 +3,13 @@
 Correctness-first downstream SGLang engine controls for
 Qwen3.8-Flash-Next on 2 x DGX Spark (GB10 / SM121), TP=2.
 
-The first implementation slice now contains typed execution profiles, a
-fail-closed vendor verification queue, transactional request/state ownership,
-graph metadata checks, a raw token-ID canary, a reproducible BANG-001 harness,
-and a wrapper for the already-tested two-node Mia/SGLang recipe. The
-authoritative architecture, incident evidence, validation matrix, and release
-gates remain in [PLAN.md](PLAN.md).
+The implementation contains typed execution profiles, a fail-closed vendor
+verification queue, transactional request/state ownership, graph metadata
+checks, a raw token-ID canary, explicit SGLang integration hooks, numerical
+QSA references, reproducible lifecycle/performance/soak harnesses, and both
+compatibility and direct two-node launch paths. The authoritative architecture,
+incident evidence, validation matrix, and release gates remain in
+[PLAN.md](PLAN.md).
 
 The first release targets native 262,144-token text reasoning and structured
 tool calling with ModelOpt NVFP4 weights, FP8 E4M3 KV, and an intentional
@@ -21,18 +22,29 @@ fail-closed patching and audit discipline proven in the local DeepSeek recipe.
 ```bash
 ./tests/run.sh
 PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a5-production-fp8 --dry-run
-PYTHONPATH=. python3 -m engine.q38_gb10.cli audit --image qwen38-flashnext-dspark:local
+PYTHONPATH=. python3 -m engine.q38_gb10.cli audit --image qwen38-gb10-engine:local
 PYTHONPATH=. python3 -m engine.q38_gb10.cli repro bang-001 --cycles 1
 PYTHONPATH=. python3 evals/throughput_energy.py --concurrency 1,4,6
+python3 evals/stream_smoke.py
+python3 evals/tool_call_smoke.py
+python3 evals/soak.py
+python3 evals/release_gate.py
+python3 scripts/clock_guard.py --worker-ssh spark2
+python3 scripts/mtu_guard.py --worker-ssh spark2
+python3 scripts/nccl_report.py --worker-ssh spark2
 ```
 
 `serve --dry-run` is safe and prints the normalized, redacted launch plan.
-An actual launch is refused for A0–A4 until a direct launcher can express the
-requested isolation dimensions; this prevents the legacy recipe's
-unconditional NEXTN/radix settings from being mislabeled as an oracle. A5 is
+The standalone `--direct` launcher now expresses all A0–A6 isolation
+dimensions, verifies the model/image/NCCL paths, and (unless explicitly
+skipped) checks the 2000 MHz cap on both nodes before starting. It also enables
+the paired-rank PyTorch NCCL flight recorder and persists dump files in the
+mounted compiler-cache directory. The
+compatibility wrapper still refuses A0–A4 because the legacy recipe's
+unconditional NEXTN/radix settings cannot be relabelled as an oracle. A5 is
 the tested mapping and requires the pinned model snapshot and both-node
 weights. Set `Q38_API_KEY` only in the environment; it is never persisted in
-the launcher state or artifacts.
+launcher state or artifacts.
 
 The harness is intentionally external to SGLang. It does not flush caches or
 restart a server, and it stops at the first provider-exposed raw token ID 0.

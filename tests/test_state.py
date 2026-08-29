@@ -68,6 +68,14 @@ class StateTests(unittest.TestCase):
         with self.assertRaises(StateError):
             coordinator.acquire("r2", prefix="b", prefix_length=1)
 
+    def test_commit_rejects_inconsistent_resulting_length(self):
+        coordinator = RequestStateCoordinator(1)
+        handle = coordinator.acquire("r1", prefix="a", prefix_length=1)
+        coordinator.stage_draft(handle, [2, 3], step=1)
+        coordinator.verify_target(handle, accepted_length=1)
+        with self.assertRaises(StateError):
+            coordinator.commit(handle, prefix="ab", prefix_length=99)
+
 
 if __name__ == "__main__":
     unittest.main()

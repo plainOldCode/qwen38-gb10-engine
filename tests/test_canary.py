@@ -28,6 +28,13 @@ class CanaryTests(unittest.TestCase):
             self.assertNotIn("secret", text)
             self.assertIn("\"token_ids\": [\n        0\n      ]", text)
 
+    def test_prompt_zero_is_ignored_when_generated_only(self):
+        canary = RawTokenCanary()
+        observation = canary.observe("r1", [0, 5, 6], prompt_length=1)
+        self.assertFalse(observation.corrupted)
+        self.assertEqual(observation.token_ids, (5, 6))
+        self.assertEqual(observation.metadata["prompt_length"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

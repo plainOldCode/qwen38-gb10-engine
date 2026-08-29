@@ -1,8 +1,27 @@
 # Evaluation harnesses
 
 `bang_loop_repro.py` is the first live harness. It creates only synthetic
-public records, sends OpenAI-compatible streaming requests, asks for thinking
-and deterministic tools by default, and stops at the first raw token-ID-0
-observation. It does not flush or restart a server. Exact token counts require
+public records, asks for thinking and deterministic tools by default, and stops
+at the first raw token-ID-0 observation. The default correctness mode uses
+SGLang's non-stream `return_token_ids=true` response because SGLang rejects
+token IDs on streaming chat responses; pass `--streaming` to exercise the wire
+path separately. It does not flush or restart a server. Exact token counts require
 `Q38_TOKENIZER_PATH`; otherwise the manifest marks its character-ratio count as
 an estimate.
+
+The other gates are intentionally separate:
+
+* `stream_smoke.py` checks SSE framing, `reasoning_content`, `finish_reason`,
+  and usage (streaming responses cannot carry SGLang raw token IDs).
+* `tool_call_smoke.py` requires the exact deterministic function name and JSON
+  arguments while retaining the non-stream raw-token boundary.
+* `lifecycle_matrix.py` lists and exercises disconnect, abort/retract, cache
+  recovery, compaction, and page/tracking-boundary cases. Destructive controls
+  require `--allow-destructive`.
+* `throughput_energy.py` records raw C1/C4/C6 trials, provider metric deltas,
+  medians, TTFT/ITL, and GPU-rail tokens/J at the fixed 2000 MHz cap.
+* `soak.py --execute` runs the mixed thinking/tool/non-thinking traffic profile
+  (eight hours by default) and stops at the first raw-token canary event.
+* `release_gate.py` evaluates saved BANG/lifecycle/soak and throughput reports
+  against the M6/M7 thresholds without contacting or mutating a server; missing
+  evidence fails closed.

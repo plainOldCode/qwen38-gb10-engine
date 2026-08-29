@@ -6,10 +6,12 @@ pinned SGLang image owns model execution.
 """
 
 from .profiles import EngineProfile, load_profile, resolve_profile
+from .runtime import EngineRuntime
 from .state import RequestStateCoordinator
 
 __all__ = [
     "EngineProfile",
+    "EngineRuntime",
     "RequestStateCoordinator",
     "load_profile",
     "resolve_profile",

@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 from engine.q38_gb10.profiles import load_profile
-from runtime.direct_launcher import DirectLaunchOptions, build_direct_plan
+from runtime.direct_launcher import DirectLaunchOptions, build_direct_plan, status_direct
 from runtime.launcher import reference_environment
 
 
@@ -18,7 +18,10 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertNotIn("--speculative-algorithm", head)
         self.assertIn("--cuda-graph-backend-decode=disabled", head)
         self.assertIn("/models/qwen:/model:ro", head)
-        self.assertTrue(any(value.startswith("/home/") and value.endswith(":/root/.triton") for value in head))
+        self.assertTrue(any(value.startswith("/") and value.endswith(":/root/.triton") for value in head))
+        self.assertTrue(any("/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2:ro" in value for value in head))
+        self.assertIn("TORCH_FR_BUFFER_SIZE=2000", head)
+        self.assertIn("TORCH_NCCL_DUMP_ON_TIMEOUT=1", head)
         self.assertIn("--node-rank", head)
 
     def test_a3_command_has_graph_and_nextn(self):
@@ -36,6 +39,16 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertEqual(environment["SERVED_MODEL_NAME"], profile.served_model_name)
         self.assertEqual(environment["CUDA_GRAPH_BS"], "1 2 3 4 5 6 7 8 10 12 14 16")
         self.assertEqual(environment["KV_CACHE_DTYPE"], "fp8_e4m3")
+
+    def test_direct_status_is_not_owned_without_state(self):
+        self.assertEqual(status_direct()["status"], "not-owned")
+
+    def test_direct_plan_carries_mtu_preflight_option(self):
+        plan = build_direct_plan(
+            load_profile("a0-oracle"),
+            DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen", skip_mtu_preflight=True),
+        )
+        self.assertTrue(plan.options["skip_mtu_preflight"])
 
 
 if __name__ == "__main__":

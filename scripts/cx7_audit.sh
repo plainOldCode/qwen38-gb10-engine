@@ -2,7 +2,7 @@
 set -euo pipefail
 
 WORKER_SSH="${WORKER_SSH:-spark2}"
-HEAD_IF="${HEAD_CX7_IF:-enp1s0f1np1}"
+HEAD_IF="${HEAD_CX7_IF:-enp1s0f0np0}"
 WORKER_IF="${WORKER_CX7_IF:-enp1s0f0np0}"
 echo "== head ${HEAD_IF} =="
 ip -details link show dev "${HEAD_IF}"

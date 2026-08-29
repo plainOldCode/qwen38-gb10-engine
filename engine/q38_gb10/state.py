@@ -125,7 +125,7 @@ class RequestStateCoordinator:
         self,
         request_id: str,
         *,
-        prefix: str,
+        prefix: Iterable[int] | bytes | str,
         prefix_length: int,
         retained_lineage: RetainedLineage | None = None,
         metadata: dict[str, Any] | None = None,
@@ -179,7 +179,7 @@ class RequestStateCoordinator:
         self,
         handle: StateHandle,
         *,
-        prefix: str,
+        prefix: Iterable[int] | bytes | str,
         prefix_length: int,
         commit_epoch: int,
         state_epoch: int,
@@ -257,7 +257,13 @@ class RequestStateCoordinator:
                 next_fingerprint = str(new_prefix_fingerprint)
                 if len(next_fingerprint) != 64 or any(character not in "0123456789abcdef" for character in next_fingerprint):
                     raise StateError("new_prefix_fingerprint must be a lowercase SHA-256 hex digest")
-            state.prefix_length = prefix_length if prefix_length is not None else state.prefix_length + state.verified_length
+            expected_prefix_length = state.prefix_length + state.verified_length
+            if prefix_length is not None and prefix_length != expected_prefix_length:
+                raise StateError(
+                    f"resulting prefix length {prefix_length} does not equal "
+                    f"verified extension {expected_prefix_length}"
+                )
+            state.prefix_length = prefix_length if prefix_length is not None else expected_prefix_length
             state.prefix_fingerprint = next_fingerprint
             state.proposed_tokens = state.proposed_tokens[: state.verified_length]
             state.commit_epoch += 1
@@ -319,23 +325,23 @@ class RequestStateCoordinator:
 
     def snapshot(self, handle: StateHandle) -> RequestState:
         """Return a detached copy suitable for device-metadata publication."""
-
-        state = self._state(handle)
-        return RequestState(
-            handle=state.handle,
-            prefix_fingerprint=state.prefix_fingerprint,
-            prefix_length=state.prefix_length,
-            target_lineage=state.target_lineage,
-            draft_lineage=state.draft_lineage,
-            speculative_step=state.speculative_step,
-            proposed_tokens=tuple(state.proposed_tokens),
-            verified_length=state.verified_length,
-            commit_epoch=state.commit_epoch,
-            lifecycle=state.lifecycle,
-            state_epoch=state.state_epoch,
-            quarantine_reason=state.quarantine_reason,
-            metadata=dict(state.metadata),
-        )
+        with self._lock:
+            state = self._state(handle)
+            return RequestState(
+                handle=state.handle,
+                prefix_fingerprint=state.prefix_fingerprint,
+                prefix_length=state.prefix_length,
+                target_lineage=state.target_lineage,
+                draft_lineage=state.draft_lineage,
+                speculative_step=state.speculative_step,
+                proposed_tokens=tuple(state.proposed_tokens),
+                verified_length=state.verified_length,
+                commit_epoch=state.commit_epoch,
+                lifecycle=state.lifecycle,
+                state_epoch=state.state_epoch,
+                quarantine_reason=state.quarantine_reason,
+                metadata=dict(state.metadata),
+            )
 
     def metrics(self) -> dict[str, int]:
         with self._lock:

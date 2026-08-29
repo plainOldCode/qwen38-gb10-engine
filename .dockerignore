@@ -1,0 +1,8 @@
+.git
+__pycache__
+*.pyc
+.runtime
+.cache
+artifacts
+results/raw
+models

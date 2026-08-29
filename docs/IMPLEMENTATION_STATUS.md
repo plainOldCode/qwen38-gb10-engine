@@ -1,6 +1,7 @@
 # Implementation status
 
-This branch implements the first control-plane slice described by M0/M1:
+This branch implements the control-plane, integration-hook, and evidence
+automation slice described by M0–M5:
 
 * profiles are JSON, validated, normalized, and translated to argv without
   shell interpolation;
@@ -14,10 +15,20 @@ This branch implements the first control-plane slice described by M0/M1:
 * `RawTokenCanary` observes token IDs before detokenization and artifacts are
   redacted and atomically written;
 * `evals/bang_loop_repro.py` provides a synthetic C1→C2→C1 external workload;
-* `q38-engine serve --profile a5-production-fp8` wraps the existing tested
-  two-node recipe, while unsupported legacy mappings fail closed.
+* `runtime/q38_plugin.py` exposes explicit scheduler callbacks for state,
+  NEXTN verify, graph metadata, cache/timing/GPU telemetry, and raw IDs;
+* `evals/lifecycle_matrix.py`, `stream_smoke.py`, and `tool_call_smoke.py`
+  cover the API/lifecycle/tool contracts without mutating a server by default;
+* `throughput_energy.py` records C1/C4/C6 raw rows, provider metric deltas,
+  medians, TTFT/ITL, and tokens/J;
+* `scripts/clock_guard.py`, `mtu_guard.py`, `nccl_report.py`, and
+  `collect_artifacts.py`
+  provide read-only paired-node evidence with redaction;
+* `q38-engine serve --profile ... --direct` builds all A0–A6 two-node argv
+  variants, preflights model/image/NCCL/clock state, and the compatibility
+  wrapper refuses legacy mappings that cannot express their isolation.
 
-The optimized kernel/reference parity, direct standalone two-node launcher,
-100-cycle live evidence, and performance/energy release gates remain open
-milestones. No result is marked as a correctness or DeepSeek-beating pass by
-this control-plane commit alone.
+The optimized vendor-kernel/reference parity, 100-cycle live evidence,
+eight-hour soak, and performance/energy release gates remain open milestones.
+No result is marked as a correctness or DeepSeek-beating pass by this
+control-plane implementation alone.
