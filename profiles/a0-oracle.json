@@ -1,0 +1,14 @@
+{
+  "name": "a0-oracle",
+  "description": "Native-256K eager correctness oracle: no NEXTN and no prefix reuse.",
+  "context_length": 262144,
+  "max_running_requests": 8,
+  "mem_fraction_static": 0.82,
+  "chunked_prefill_size": 1024,
+  "decode_graph": false,
+  "speculative": false,
+  "radix_reuse": false,
+  "target_kv_cache": "fp8_e4m3",
+  "draft_kv_cache": "fp8_e4m3",
+  "metadata": {"stage": "oracle", "allow_yarn": false}
+}

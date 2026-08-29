@@ -1,0 +1,135 @@
+"""Device-metadata contract for CUDA Graph capture and replay."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from threading import RLock
+from typing import Iterable
+
+from .errors import StateError
+
+
+class GraphMetadataMismatch(StateError):
+    """Raised when a replay would consume metadata from another epoch/bucket."""
+
+
+@dataclass(frozen=True)
+class GraphMetadata:
+    capture_bucket: int
+    live_batch_size: int
+    metadata_version: int
+    state_epoch: int
+    request_slots: tuple[int, ...] = ()
+    qsa_cu_seqlens: tuple[int, ...] = ()
+    positions: tuple[int, ...] = ()
+    kv_row_ids: tuple[int, ...] = ()
+    mamba_slots: tuple[int, ...] = ()
+    draft_positions: tuple[int, ...] = ()
+    target_commit_lengths: tuple[int, ...] = ()
+    sentinel: int = -1
+
+    def validate(self) -> "GraphMetadata":
+        if self.capture_bucket < 1:
+            raise GraphMetadataMismatch("capture bucket must be positive")
+        if self.live_batch_size < 0 or self.live_batch_size > self.capture_bucket:
+            raise GraphMetadataMismatch("live batch must fit the captured bucket")
+        if self.metadata_version < 1 or self.state_epoch < 0:
+            raise GraphMetadataMismatch("metadata version/epoch is invalid")
+        if self.request_slots and len(self.request_slots) != self.capture_bucket:
+            raise GraphMetadataMismatch("request_slots must be padded to capture bucket")
+        if self.qsa_cu_seqlens and len(self.qsa_cu_seqlens) != self.capture_bucket + 1:
+            raise GraphMetadataMismatch("qsa_cu_seqlens must be padded to capture bucket + 1 boundaries")
+        for name in (
+            "positions",
+            "kv_row_ids",
+            "mamba_slots",
+            "draft_positions",
+            "target_commit_lengths",
+        ):
+            values = getattr(self, name)
+            if values and len(values) != self.capture_bucket:
+                raise GraphMetadataMismatch(f"{name} must be padded to capture bucket")
+        return self
+
+
+class GraphMetadataStore:
+    """Versioned host-side mirror of the fixed device metadata header."""
+
+    def __init__(self):
+        self._version = 0
+        self._metadata: GraphMetadata | None = None
+        self._lock = RLock()
+        self._fallbacks = 0
+
+    @staticmethod
+    def _pad(values: Iterable[int], bucket: int, sentinel: int) -> tuple[int, ...]:
+        data = tuple(int(value) for value in values)
+        if len(data) > bucket:
+            raise GraphMetadataMismatch("metadata payload is larger than capture bucket")
+        return data + (sentinel,) * (bucket - len(data))
+
+    @staticmethod
+    def _pad_boundaries(values: Iterable[int], bucket: int, sentinel: int) -> tuple[int, ...]:
+        data = tuple(int(value) for value in values)
+        if len(data) > bucket + 1:
+            raise GraphMetadataMismatch("QSA boundary metadata is larger than capture bucket + 1")
+        return data + (sentinel,) * (bucket + 1 - len(data))
+
+    def publish(
+        self,
+        *,
+        capture_bucket: int,
+        live_batch_size: int,
+        state_epoch: int,
+        request_slots: Iterable[int] = (),
+        qsa_cu_seqlens: Iterable[int] = (),
+        positions: Iterable[int] = (),
+        kv_row_ids: Iterable[int] = (),
+        mamba_slots: Iterable[int] = (),
+        draft_positions: Iterable[int] = (),
+        target_commit_lengths: Iterable[int] = (),
+        sentinel: int = -1,
+    ) -> GraphMetadata:
+        with self._lock:
+            self._version += 1
+            metadata = GraphMetadata(
+                capture_bucket=capture_bucket,
+                live_batch_size=live_batch_size,
+                metadata_version=self._version,
+                state_epoch=state_epoch,
+                request_slots=self._pad(request_slots, capture_bucket, sentinel),
+                qsa_cu_seqlens=self._pad_boundaries(qsa_cu_seqlens, capture_bucket, sentinel),
+                positions=self._pad(positions, capture_bucket, sentinel),
+                kv_row_ids=self._pad(kv_row_ids, capture_bucket, sentinel),
+                mamba_slots=self._pad(mamba_slots, capture_bucket, sentinel),
+                draft_positions=self._pad(draft_positions, capture_bucket, sentinel),
+                target_commit_lengths=self._pad(target_commit_lengths, capture_bucket, sentinel),
+                sentinel=sentinel,
+            ).validate()
+            self._metadata = metadata
+            return metadata
+
+    def check_replay(self, *, capture_bucket: int, expected_state_epoch: int, metadata_version: int) -> GraphMetadata:
+        with self._lock:
+            metadata = self._metadata
+            if metadata is None:
+                self._fallbacks += 1
+                raise GraphMetadataMismatch("graph metadata has not been published")
+            if (
+                metadata.capture_bucket != capture_bucket
+                or metadata.metadata_version != metadata_version
+                or metadata.state_epoch != expected_state_epoch
+            ):
+                self._fallbacks += 1
+                raise GraphMetadataMismatch(
+                    "capture bucket, metadata version, or state epoch changed; use eager fallback"
+                )
+            return metadata
+
+    def current(self) -> GraphMetadata | None:
+        with self._lock:
+            return replace(self._metadata) if self._metadata is not None else None
+
+    def fallback_count(self) -> int:
+        with self._lock:
+            return self._fallbacks

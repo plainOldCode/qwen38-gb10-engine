@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "generated_at": "2026-08-29",
+  "model": {
+    "id": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
+    "snapshot": "7b719225242aacd3dbd3f9407468c2ee9a9d2594"
+  },
+  "image": {
+    "public_tag": "lmsysorg/sglang:qwen38flashnext",
+    "default_local_image": "qwen38-gb10-engine:local",
+    "underlying_base": "lmsysorg/sglang:nightly-dev-cu13-20260817-d91c3682",
+    "base_digest": "sha256:fa8774dd128600a09fd6d46670b06fb69a55dac8a3881e50ccf0916a45eb39af",
+    "sglang_commit": "d91c3682b0b429e4c70df63cd57f819588ce29b0",
+    "overlay_commits": ["3ea3a37a1", "12070370f"],
+    "overlay_source": "Qiaolin-Yu/sglang-qwen-next#38",
+    "observed_local_image_id": "sha256:3faf6df4db418eb12072d6a10ab20b9f337787fad27d1c73827b42f1e19467c7"
+  },
+  "software": {
+    "pytorch": "2.13.0+cu130",
+    "cuda": "13.0",
+    "nccl_runtime": "2.30.7",
+    "nccl_build_public": "2.29.7"
+  },
+  "hardware": {
+    "nodes": 2,
+    "gpu": "DGX Spark GB10 / SM121",
+    "tp_size": 2,
+    "clock_mhz": 2000,
+    "cx7_mtu": 9000
+  },
+  "required_runtime_labels": {
+    "ai.radixark.base.sglang_commit": "d91c3682",
+    "ai.radixark.overlay.commits": "3ea3a37a1,12070370f",
+    "ai.radixark.overlay.prs": "Qiaolin-Yu/sglang-qwen-next#38"
+  },
+  "source_files": {
+    "status": "record-at-build",
+    "description": "The derived image is the immutable vendor input. A build records its complete source diff and untracked files under the run artifact; no vendor source is silently copied into this repository."
+  }
+}

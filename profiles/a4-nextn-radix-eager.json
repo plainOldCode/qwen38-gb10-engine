@@ -1,0 +1,14 @@
+{
+  "name": "a4-nextn-radix-eager",
+  "description": "NEXTN and GDN/radix reuse without decode graphs.",
+  "context_length": 262144,
+  "max_running_requests": 8,
+  "mem_fraction_static": 0.82,
+  "chunked_prefill_size": 1024,
+  "decode_graph": false,
+  "speculative": true,
+  "radix_reuse": true,
+  "target_kv_cache": "fp8_e4m3",
+  "draft_kv_cache": "fp8_e4m3",
+  "metadata": {"stage": "radix", "allow_yarn": false}
+}

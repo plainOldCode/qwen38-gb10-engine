@@ -1,0 +1,14 @@
+{
+  "name": "a3-nextn-graph",
+  "description": "Decode graph plus NEXTN, with prefix reuse disabled.",
+  "context_length": 262144,
+  "max_running_requests": 8,
+  "mem_fraction_static": 0.82,
+  "chunked_prefill_size": 1024,
+  "decode_graph": true,
+  "speculative": true,
+  "radix_reuse": false,
+  "target_kv_cache": "fp8_e4m3",
+  "draft_kv_cache": "fp8_e4m3",
+  "metadata": {"stage": "graph_speculation", "allow_yarn": false}
+}

@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+import unittest
+
+from engine.q38_gb10.graph import GraphMetadataMismatch, GraphMetadataStore
+
+
+class GraphTests(unittest.TestCase):
+    def test_metadata_is_padded_to_capture_bucket(self):
+        store = GraphMetadataStore()
+        metadata = store.publish(
+            capture_bucket=4,
+            live_batch_size=2,
+            state_epoch=7,
+            request_slots=[3, 4],
+            qsa_cu_seqlens=[0, 1, 2],
+            positions=[100, 101],
+        )
+        self.assertEqual(metadata.request_slots, (3, 4, -1, -1))
+        self.assertEqual(metadata.qsa_cu_seqlens, (0, 1, 2, -1, -1))
+        self.assertEqual(metadata.positions, (100, 101, -1, -1))
+        replay = store.check_replay(capture_bucket=4, expected_state_epoch=7, metadata_version=metadata.metadata_version)
+        self.assertEqual(replay, metadata)
+
+    def test_epoch_mismatch_forces_fallback(self):
+        store = GraphMetadataStore()
+        metadata = store.publish(capture_bucket=2, live_batch_size=1, state_epoch=1)
+        with self.assertRaises(GraphMetadataMismatch):
+            store.check_replay(capture_bucket=2, expected_state_epoch=2, metadata_version=metadata.metadata_version)
+        self.assertEqual(store.fallback_count(), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

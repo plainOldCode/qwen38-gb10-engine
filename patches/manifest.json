@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "queue": [
+    {
+      "id": "000-qsa-sm121-triton-route",
+      "kind": "assert",
+      "target": "python/sglang/srt/layers/attention/qwen_sparse_attn_backend.py",
+      "expected_sha256": "f7a2d6ee594a55baad5ace22385c59eb63ee9b7d76893302f8252627cc7b68ec",
+      "anchors": [
+        "if is_sm121():",
+        "qsa_sm121_varlen_attention",
+        "qsa_nvfp4_kv"
+      ],
+      "marker": "q38-engine:qsa-sm121-route",
+      "reason": "The vendor overlay must route SM121 away from the unsafe sparse decode path and expose the QSA KV boundary.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "rollback": "Use the previous immutable image; never edit a serving container."
+    },
+    {
+      "id": "001-qsa-varlen-kernel",
+      "kind": "assert",
+      "target": "python/sglang/srt/layers/attention/qsa/sm121_varlen.py",
+      "expected_sha256": "",
+      "anchors": [
+        "def qsa_sm121_varlen_attention",
+        "_qsa_one_query_varlen_kernel",
+        "sm121"
+      ],
+      "marker": "q38-engine:qsa-varlen-kernel",
+      "reason": "The packed one-query Triton SM121 QSA fallback is a required candidate path.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "rollback": "Disable the downstream image and return to the pinned vendor image."
+    },
+    {
+      "id": "002-runtime-raw-token-boundary",
+      "kind": "assert",
+      "target": "python/sglang/srt/server_args.py",
+      "expected_sha256": "",
+      "anchors": [
+        "enable_metrics",
+        "enable_cache_report",
+        "speculative_algorithm"
+      ],
+      "marker": "q38-engine:raw-token-boundary",
+      "reason": "The serving image must expose the metrics/speculation controls used by the evidence harness.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "rollback": "Use a profile with the diagnostics adapter disabled and do not publish a release artifact."
+    }
+  ]
+}

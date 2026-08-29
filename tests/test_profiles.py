@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+import unittest
+
+from engine.q38_gb10.profiles import PROFILES, load_profile, resolve_profile
+
+
+class ProfileTests(unittest.TestCase):
+    def test_every_profile_loads_and_keeps_clock_cap(self):
+        for name in PROFILES:
+            profile = load_profile(name)
+            self.assertEqual(profile.gpu_clock_mhz, 2000)
+            self.assertEqual(profile.context_length, 262_144)
+            self.assertEqual(profile.nnodes, 2)
+            self.assertEqual(profile.tp_size, 2)
+
+    def test_oracle_does_not_invent_speculation_or_radix_flags(self):
+        args = load_profile("a0-oracle").sglang_args()
+        self.assertNotIn("--speculative-algorithm", args)
+        self.assertIn("--disable-radix-cache", args)
+        self.assertIn("--cuda-graph-backend-decode=disabled", args)
+
+    def test_production_has_nextn_graph_and_fp8(self):
+        profile = load_profile("a5-production-fp8")
+        args = profile.sglang_args()
+        self.assertIn("NEXTN", args)
+        self.assertIn("--cuda-graph-bs-decode", args)
+        self.assertIn("fp8_e4m3", args)
+        self.assertTrue(profile.radix_reuse)
+
+    def test_nvfp4_is_quarantined_arm(self):
+        profile = load_profile("a6-nvfp4-kv-experimental")
+        self.assertTrue(profile.is_experimental)
+        self.assertEqual(profile.target_kv_cache, "nvfp4")
+
+    def test_environment_only_changes_deployment_values_by_default(self):
+        profile = resolve_profile(
+            "a5-production-fp8",
+            environ={"Q38_IMAGE": "test/image:pin", "Q38_CONTEXT_LENGTH": "123"},
+        )
+        self.assertEqual(profile.image, "test/image:pin")
+        self.assertEqual(profile.context_length, 262_144)
+
+    def test_context_override_requires_explicit_experiment_flag(self):
+        profile = resolve_profile(
+            "a5-production-fp8",
+            environ={"Q38_ALLOW_PROFILE_OVERRIDE": "1", "Q38_CONTEXT_LENGTH": "123"},
+        )
+        self.assertEqual(profile.context_length, 123)
+
+
+if __name__ == "__main__":
+    unittest.main()

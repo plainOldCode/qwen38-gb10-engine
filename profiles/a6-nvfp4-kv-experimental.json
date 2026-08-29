@@ -1,0 +1,14 @@
+{
+  "name": "a6-nvfp4-kv-experimental",
+  "description": "Quarantined NVFP4 KV experiment; never a production default.",
+  "context_length": 262144,
+  "max_running_requests": 8,
+  "mem_fraction_static": 0.80,
+  "chunked_prefill_size": 1024,
+  "decode_graph": true,
+  "speculative": true,
+  "radix_reuse": true,
+  "target_kv_cache": "nvfp4",
+  "draft_kv_cache": "nvfp4",
+  "metadata": {"stage": "experimental", "allow_yarn": false, "quarantine": true}
+}

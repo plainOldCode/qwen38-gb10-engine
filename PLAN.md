@@ -1,6 +1,6 @@
 # Qwen3.8 GB10 Engine Plan
 
-Status: design only  
+Status: implementation in progress (control-plane and harness slice)
 Last updated: 2026-08-29  
 Initial target: Qwen3.8-Flash-Next on 2 x DGX Spark (GB10 / SM121), TP=2
 
@@ -292,8 +292,9 @@ At minimum export:
 
 ## 7. Planned repository layout
 
-Do not create this layout during the design-only initialization. It is the
-target for the implementation phase.
+The control-plane and harness slice now follows this layout. Optimized
+SGLang/Triton source remains in the pinned vendor image until its independent
+reference fixtures and provenance entries are complete.
 
 ```text
 engine/q38_gb10/       CLI, profiles, lifecycle and observability integration

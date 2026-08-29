@@ -21,6 +21,8 @@ dist/
 
 # Runtime and compiler caches
 .cache/
+.runtime/
+.artifacts/
 .patch-build/
 triton-cache/
 tilelang-cache/

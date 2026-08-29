@@ -1,0 +1,16 @@
+# Patch queue
+
+`manifest.json` is the ordered contract for the vendor image. The initial
+queue is intentionally assertion-only: it verifies the exact SM121 QSA route,
+the packed varlen candidate, and the SGLang control surface already present in
+the pinned Mia/SGLang overlay. This makes a changed vendor image fail at build
+time instead of silently falling back to an unsafe kernel.
+
+For a source edit, add an ordered entry with an immutable input digest and use
+`apply_text_replacement()` from an explicit fixture or patch script. The
+operation must be anchor-unique, idempotent, self-checked, and atomically
+written. Never patch a live serving container.
+
+```bash
+python3 patches/apply.py --source-root /sgl-workspace/sglang --json
+```
