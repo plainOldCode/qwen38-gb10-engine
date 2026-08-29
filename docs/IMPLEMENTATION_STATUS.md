@@ -21,6 +21,11 @@ automation slice described by M0–M5:
   compacted-row ownership, NEXTN verify, graph metadata, cache/timing/GPU
   telemetry, and raw IDs; fully rejected drafts return to the active target
   lineage without becoming cache entries;
+* `runtime/sglang_adapter.py` is wired into the vendor
+  `batch_result_processor.py` at the pre-detokenization prefill/decode
+  boundaries. A zero/non-finite raw token is fail-closed: generated IDs are
+  not appended, the request is aborted, and its radix-cache insertion is
+  skipped. The patch is applied atomically and verified by post-image SHA.
 * `evals/lifecycle_matrix.py`, `stream_smoke.py`, and `tool_call_smoke.py`
   cover the API/lifecycle/tool contracts without mutating a server by default;
 * `throughput_energy.py` records C1/C2/C4/C6 raw rows, provider metric deltas,
@@ -47,20 +52,42 @@ eight-hour soak, and performance/energy release gates remain open milestones.
 No result is marked as a correctness or DeepSeek-beating pass by this
 control-plane implementation alone.
 
-## 2026-08-29 live isolation update
+## 2026-08-29/30 live isolation update
 
-The finite-metrics image was launched on both Sparks after the two
-repository-owned containers were explicitly stopped.  A0 through A4 each
-returned valid raw token IDs for the bounded 120K thinking/no-tool probe.  The
-earlier A5 production run still produced an all-zero raw completion and
-stopped the native-256K soak at its first detected corruption.  The reviewed
-summary is recorded in `results/2026-08-29-isolation.md`.
+The two repository-owned containers were explicitly stopped and replaced on
+both Sparks with the paired `qwen38-gb10-engine:raw-canary2` image
+(`sha256:43b083513734d72215513fe8870a465133c81b08014765244881d18c0b81ccc9`).
+The image contains the atomic raw-token boundary patch; the source target
+postcondition SHA is
+`93b52968e58d377a6ed893b0e300fcd5eb6a6cbbc19b3c4bb13b1cc387f72fae`.
+
+On the live A5/max28 launch, the exact-tokenizer 120K thinking/no-tool probe
+completed 4/4 concurrent rows with 32 exact IDs each, zero raw IDs, and no
+non-finite values. The exact-tokenizer C1→C2→C1 BANG diagnostic completed
+3/3 cycles (exact cached prompt 120000 and fresh prompt 150008) with zero
+detections and zero non-finite values. `/health` and `/v1/models` are ready;
+runtime NCCL remains 2.30.7, FP8 KV is selected, and the 2000 MHz cap is
+unchanged. The allocator currently exposes graph buckets through batch 7
+despite the requested state pool of 28, so this is diagnostic evidence rather
+than a capacity claim.
+
+The same workload then completed BANG-001 at 100/100 cycles with exact prompt
+and response counts, raw IDs observable, zero detections, and zero non-finite
+values on the rebuilt `raw-canary2` image. A bounded native-context probe at
+exactly 256000 prompt tokens also completed with the same zero/non-finite
+result. The one-cycle non-destructive lifecycle matrix also passed normal
+completion, disconnect/health, retract/continue, immediate retry, C4→C1,
+effective-max→C1, tracking-boundary, and page-boundary cases. Abort-all and
+cache-flush controls were left for a separately approved destructive run.
 
 The bounded matrix points at the combined decode-graph plus radix/GDN state
 path, but A5 also uses a larger `max_running_requests=28` state pool while
 A0–A4 use `8`; a capacity-matched combined arm is still needed before naming
 one component as the cause.  A4 is not an M6 pass merely because its bounded
 BANG run is clean: the full 100-cycle/native-256K evidence is still required.
-The service is intentionally left on A4 (NEXTN + radix/GDN, decode graph
-disabled) while A5 remains quarantined pending the isolation fix and a fresh
-exact-tokenizer native-256K soak.
+The raw-token guard is now active in the running A5 path, but the service is
+not promoted as a release pass: the prior finite-image A5/max28 run did
+produce an all-zero completion, and the new image has only bounded BANG
+evidence so far. A fresh exact-tokenizer 100-cycle/native-256K run, the
+eight-hour mixed-context soak, QSA numerical parity fixtures, and the
+DeepSeek-relative throughput/tokens-per-joule gates remain open.

@@ -40,8 +40,10 @@ removed implicitly.
 `container-entrypoint.sh` imports `Q38_API_KEY` by environment name and adds
 the native `--api-key` flag inside the container, so credentials do not appear
 in generated dry-run plans or remote SSH command lines. `runtime/q38_plugin.py`
-is the explicit downstream callback surface. The
-SGLang overlay calls it at request ownership, NEXTN draft/verify, graph
-metadata, compacted-row mapping, cache/timing/GPU telemetry, and
-pre-detokenization token boundaries; it does not monkey-patch private classes
-at import time.
+is the explicit downstream callback surface. The vendor overlay now calls the
+adapter at the pre-detokenization prefill/decode token boundaries, where the
+fail-closed raw-token canary can prevent corrupt IDs from entering request
+output or the radix cache. The remaining state, NEXTN draft/verify,
+graph-metadata, compacted-row, cache/timing, and GPU telemetry callbacks
+remain explicit adapter APIs for the next scheduler integration step; no
+import-time monkey-patching is used.

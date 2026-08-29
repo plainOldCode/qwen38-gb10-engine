@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Apply the explicit Q38 raw-token boundary to the pinned SGLang tree.
+
+The source tree is part of the vendor image build, not a live serving
+container. Every replacement is digest- and anchor-checked by
+``patches.queue`` and is safe to re-run. Keeping the replacements here makes
+the downstream integration reviewable without carrying a fork of all of
+SGLang.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from engine.q38_gb10.errors import PatchError
+from patches.queue import apply_text_replacements, load_specs
+
+
+TARGET = "python/sglang/srt/managers/scheduler_components/batch_result_processor.py"
+
+
+REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        """from sglang.srt.state_capturer.routed_experts import get_global_experts_capturer
+
+if TYPE_CHECKING:
+""",
+        """from sglang.srt.state_capturer.routed_experts import get_global_experts_capturer
+# q38-engine:raw-token-adapter
+from runtime.sglang_adapter import (
+    abort_request as q38_abort_request,
+    finish_request as q38_finish_request,
+    guard_generated_tokens as q38_guard_generated_tokens,
+)
+
+if TYPE_CHECKING:
+""",
+    ),
+    (
+        """                if (
+                    req.finished() and req.inflight_middle_chunks <= 0
+                ) or req.is_retracted:
+                    # Decode req in a mixed batch, or a retracted req. Keep an
+                    # aborted middle chunk in the chunked branch long enough to
+                    # drain its accounting without streaming it.
+                    continue
+""",
+        """                if (
+                    req.finished() and req.inflight_middle_chunks <= 0
+                ) or req.is_retracted:
+                    # Decode req in a mixed batch, or a retracted req. Keep an
+                    # aborted middle chunk in the chunked branch long enough to
+                    # drain its accounting without streaming it.
+                    if req.is_retracted:
+                        q38_abort_request(req, reason="retracted")
+                    elif req.finished():
+                        q38_abort_request(req, reason="finished-before-prefill")
+                    continue
+""",
+    ),
+    (
+        """                    # req output_ids are set here
+                    req.output_ids.append(next_token_id)
+
+                    self._maybe_update_reasoning_tokens(req, next_token_id)
+""",
+        """                    # q38-engine:raw-token-prefill
+                    # Validate the provider token before it reaches the request
+                    # buffer, reasoning FSM, or tool parser. A corrupt ID is
+                    # converted into a request-local abort and is never cached.
+                    if not q38_guard_generated_tokens(
+                        req,
+                        [next_token_id],
+                        phase="prefill",
+                        live_batch_size=len(batch.reqs),
+                        cached_tokens=getattr(req, "cached_tokens", None),
+                    ):
+                        req.update_finish_state(new_accepted_len=0)
+                        req.skip_radix_cache_insert = True
+                        release_kv_cache(req, self.tree_cache, is_insert=False)
+                        req.time_stats.set_completion_time()
+                        q38_finish_request(req)
+                        continue
+
+                    # req output_ids are set here
+                    req.output_ids.append(next_token_id)
+
+                    self._maybe_update_reasoning_tokens(req, next_token_id)
+""",
+    ),
+    (
+        """                        release_kv_cache(req, self.tree_cache)
+                        req.time_stats.set_completion_time()
+                    elif not batch.decoding_reqs or req not in batch.decoding_reqs:
+""",
+        """                        release_kv_cache(req, self.tree_cache)
+                        req.time_stats.set_completion_time()
+                        # q38-engine:raw-token-prefill-finish
+                        q38_finish_request(req)
+                    elif not batch.decoding_reqs or req not in batch.decoding_reqs:
+""",
+    ),
+    (
+        """            if (self.enable_overlap or self.enable_overlap_mlx) and (
+                req.finished() or req.is_retracted
+            ):
+                # NOTE: This (req.finished() or req.is_retracted) should only happen when overlap scheduling is enabled.
+                # And all the over-allocated tokens will be freed in `release_kv_cache`.
+                continue
+""",
+        """            if (self.enable_overlap or self.enable_overlap_mlx) and (
+                req.finished() or req.is_retracted
+            ):
+                # NOTE: This (req.finished() or req.is_retracted) should only happen when overlap scheduling is enabled.
+                # And all the over-allocated tokens will be freed in `release_kv_cache`.
+                if req.is_retracted:
+                    q38_abort_request(req, reason="retracted")
+                elif req.finished():
+                    q38_abort_request(req, reason="finished-before-decode")
+                continue
+""",
+    ),
+    (
+        """            is_spec = not batch.spec_algorithm.is_none()
+
+            req.output_ids.extend(next_token_id)
+            new_accept_len = len(next_token_id)
+""",
+        """            is_spec = not batch.spec_algorithm.is_none()
+
+            # q38-engine:raw-token-decode
+            # Speculative verification returns a per-request accepted run.
+            # Inspect the whole run before committing any element to the
+            # request buffer or parser.
+            if not q38_guard_generated_tokens(
+                req,
+                next_token_id,
+                phase="decode",
+                live_batch_size=len(batch.reqs),
+                cached_tokens=getattr(req, "cached_tokens", None),
+            ):
+                req.update_finish_state(new_accepted_len=0)
+                self._handle_finish_state_updated_req(req, batch, result, i, logits_output)
+                continue
+
+            req.output_ids.extend(next_token_id)
+            new_accept_len = len(next_token_id)
+""",
+    ),
+    (
+        """            req.time_stats.set_completion_time()
+
+        self._maybe_collect_customized_info(i, req, logits_output)
+""",
+        """            req.time_stats.set_completion_time()
+            # q38-engine:raw-token-decode-finish
+            q38_finish_request(req)
+
+        self._maybe_collect_customized_info(i, req, logits_output)
+""",
+    ),
+)
+
+
+def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
+    specs = {spec.patch_id: spec for spec in load_specs(manifest)}
+    patch_id = "003-q38-raw-token-boundary"
+    try:
+        spec = specs[patch_id]
+    except KeyError as exc:
+        raise PatchError(f"runtime patch is missing from manifest: {patch_id}") from exc
+    if spec.target != TARGET:
+        raise PatchError(f"runtime patch {patch_id} targets {spec.target}, expected {TARGET}")
+    return [
+        apply_text_replacements(
+            spec,
+            source_root,
+            replacements=REPLACEMENTS,
+        )
+    ]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", type=Path, default=Path(__file__).with_name("manifest.json"))
+    parser.add_argument("--source-root", type=Path, required=True)
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    args = parser.parse_args()
+    results = apply(args.manifest, args.source_root)
+    if args.as_json:
+        print(json.dumps(results, indent=2, sort_keys=True))
+    else:
+        for result in results:
+            print(f"[{result['status']}] {result['id']}: {result['target']}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError, PatchError, ValueError) as exc:
+        print(f"runtime patch queue: {exc}", file=sys.stderr)
+        raise SystemExit(2)

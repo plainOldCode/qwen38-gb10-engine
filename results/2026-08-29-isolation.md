@@ -52,11 +52,52 @@ claiming a single component as the cause.
 - Existing A5 throughput evidence remains below the recorded DeepSeek
   references; no DeepSeek-beating claim is made here.
 
-## Current service state
+## Current service state at the time of the finite-image run
 
-The new engine is currently left running as **A4 (`NEXTN + radix/GDN,
-decode-graph off`)** on `q38-engine-head` and `q38-engine-worker`.  `/health`
-and `/v1/models` are reachable, the API is idle, and the legacy containers
-`qwen38-flash-next-head`/`qwen38-flash-next-worker` remain untouched.  A5 is
-not promoted until the combined graph+radix path has a fix and a fresh native
-256K soak.
+The finite-image isolation run left the service on **A4 (`NEXTN + radix/GDN,
+decode-graph off`)**. That historical state is superseded by the raw-canary
+validation below; it is retained to preserve the original isolation evidence.
+
+## 2026-08-29/30 raw-canary boundary validation
+
+The two repository-owned containers were explicitly stopped and replaced with
+the same `qwen38-engine:raw-canary2` image on both nodes:
+
+- image ID: `sha256:43b083513734d72215513fe8870a465133c81b08014765244881d18c0b81ccc9`
+- runtime patch postcondition SHA:
+  `93b52968e58d377a6ed893b0e300fcd5eb6a6cbbc19b3c4bb13b1cc387f72fae`
+- NCCL runtime: `2.30.7`, SHA-256
+  `fc7ea66334edbc934aa25959b9907dbb2b91a1d2485beff18839afc45cbc08d0`
+- profile: `a5-production-fp8`, requested `max_running_requests=28`, native
+  context `262144`, FP8 E4M3 KV, clock cap `2000 MHz`
+
+The exact-tokenizer 120K thinking/no-tool probe returned 4/4 successful
+concurrent rows, 32 exact IDs per row, raw zero detections `0`, and
+non-finite values `0`. The exact-tokenizer C1→C2→C1 BANG diagnostic then
+completed 3/3 cycles: cached prompt `120000`, fresh prompt `150008`, exact
+response counts, raw zero detections `0`, and non-finite values `0`. This
+confirms the new pre-detokenization boundary is active on the live image; it
+does not replace the required 100-cycle/native-256K or eight-hour soak. The
+runtime allocator exposed graph buckets through batch 7 during this launch,
+so no 28-request capacity claim is made.
+
+The same image then completed the required bounded BANG-001 repetition at
+100/100 cycles. The exact-tokenizer artifact recorded cached prompt `120000`,
+fresh prompt `150008`, `token_count_exact=true`,
+`raw_token_ids_observable=true`, `response_token_count_exact=true`,
+`detections=0`, and `nonfinite_numeric_values=0`. Cycle elapsed times stayed
+between 3.02 s and 3.87 s after the initial two warmup cycles. This closes the
+100-cycle synthetic BANG gate for this workload shape; the native-256K and eight-hour
+mixed-context gates are still separate requirements.
+
+A bounded native-context probe on this image also completed 1/1 cycle with an
+exact 256000-token prompt, exact response count, raw IDs observable, zero
+detections, and zero non-finite values. The tokenizer fitting helper may emit
+an intermediate >256K length warning while searching for the exact repeated
+body; the submitted request and provider usage were 256000 tokens.
+
+The one-cycle live lifecycle matrix also passed normal completion,
+disconnect/health, retract/continue, immediate retry, C4→C1,
+effective-max→C1, tracking-boundary, and page-boundary cases. Abort-all and
+cache-flush cases were intentionally not invoked in this run because they are
+destructive controls requiring a separate operator-approved experiment.

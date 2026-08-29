@@ -45,6 +45,23 @@
       "reason": "The serving image must expose the metrics/speculation controls used by the evidence harness.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
       "rollback": "Use a profile with the diagnostics adapter disabled and do not publish a release artifact."
+    },
+    {
+      "id": "003-q38-raw-token-boundary",
+      "kind": "replace",
+      "target": "python/sglang/srt/managers/scheduler_components/batch_result_processor.py",
+      "expected_sha256": "22bd0ccfb1acfa4374a977ac0f104cee55652e6c5449d7c272d6775718828f7c",
+      "post_sha256": "93b52968e58d377a6ed893b0e300fcd5eb6a6cbbc19b3c4bb13b1cc387f72fae",
+      "anchors": [
+        "get_global_experts_capturer",
+        "req.output_ids.append(next_token_id)",
+        "req.output_ids.extend(next_token_id)",
+        "_handle_finish_state_updated_req"
+      ],
+      "marker": "q38-engine:raw-token-decode-finish",
+      "reason": "Connect prefill and speculative decode outputs to the explicit pre-parser Q38 raw-token guard and lifecycle adapter.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "rollback": "Use the previous immutable image; never edit a serving container."
     }
   ]
 }
