@@ -138,3 +138,40 @@ FP8 E4M3 GQA prefill/chunk fixtures in addition to the BF16 oracle fixtures.
 The resulting `raw-canary4` image (`sha256:d200aea022db60574233b54d76ae1284e22fed42ae630b26c8ad1207d9501640`)
 passed the image self-tests and is synchronized to the worker, but is not
 serving yet so the raw-canary3 soak evidence remains undisturbed.
+
+## 2026-08-30 raw-canary5 verification
+
+With explicit approval, both repository-owned raw-canary3 containers were
+stopped after their in-progress soak state and recent rank logs were preserved
+under the local evidence bundle.  The current source (including the runtime
+state-pool gauges and FP8 QSA parity harness) was rebuilt as
+`qwen38-gb10-engine:raw-canary5` with image ID
+`sha256:08e80b6dd7029af4b09972cfd6c957b8d8142961133f33a4cb07fabd9f88b588`.
+The same immutable ID is present on `gx10-02`; the legacy
+`qwen38-flash-next-{head,worker}` containers remain stopped and untouched.
+
+The A5 production profile is serving again with native `max_model_len=262144`,
+FP8 E4M3 target/draft KV, NEXTN 3/1/4, QSA/GDN Triton routes, NCCL 2.30.7,
+and the intentional 2000 MHz cap.  The runtime allocator reported an effective
+`max_running_requests=6` on this restart (the configured ceiling remains 28),
+so all concurrency claims must use the measured effective pool rather than the
+profile value.
+
+Final-image API evidence so far:
+
+* exact-tokenizer BANG-001: 3/3 smoke and 100/100 cycles passed; raw IDs and
+  provider counts agree, token-zero detections and non-finite values are zero;
+* deterministic thinking-enabled tool-call, thinking-disabled SSE streaming,
+  retract/continue, immediate retry, C4-to-C1, effective-max-to-C1, and
+  tracking/page-boundary lifecycle probes passed; abort-all and cache flush stay
+  explicitly skipped because they are destructive controls;
+* the four-shape warmup had no request or non-finite errors and its paired
+  Triton cache postcondition passed (other cache roots are mounted and retained
+  but had no compiled entries to require in this run).
+
+An exact-tokenizer native-256K mixed-traffic soak is now running inside
+raw-canary5 (`/tmp/q38-native-soak-v5`, concurrency four, eight-hour deadline).
+Its single artifact is intentionally not promoted until the process exits with
+`status=pass`; QSA numerical execution and the identical DeepSeek C1/C4/C6
+throughput/tokens-per-joule run remain queued until the serving GPU memory can
+be isolated.
