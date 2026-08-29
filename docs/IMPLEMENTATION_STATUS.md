@@ -50,9 +50,10 @@ automation slice described by M0–M5:
   keeps API keys out of generated SSH/Docker argv, and the compatibility
   wrapper refuses legacy mappings that cannot express their isolation.
 
-The optimized vendor-kernel/reference parity, eight-hour soak, and
+The executed QSA numerical fixture now passes its six BF16/FP8/MQA checks, but
+the complete optimized-kernel/reference matrix, eight-hour soak, and
 performance/energy release gates remain open milestones. The 100-cycle live
-evidence is now closed for the rebuilt image, but native-256K soak evidence is
+evidence is closed for the rebuilt image, but native-256K soak evidence is
 still running separately and is not inferred from the 100-cycle result.
 No result is marked as a correctness or DeepSeek-beating pass by this
 control-plane implementation alone.
