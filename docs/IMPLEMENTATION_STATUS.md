@@ -38,6 +38,9 @@ automation slice described by M0–M5:
 * compiler-cache warmup inventories Triton, FlashInfer, TileLang, CUTLASS, and
   Python-extension roots on both ranks, while runtime status distinguishes an
   API-reachable but unhealthy server from a ready server;
+* the direct launcher persists those roots at both legacy and canonical
+  SGLang cache paths, and provenance can compare the `/opt/q38-engine` payload
+  inside immutable head/worker images when a worker checkout is unavailable;
 * warmup and soak prompts carry an explicit token-budget contract, with the
   soak covering native-256K, mixed context sizes, and the 40K→45K→50K cache
   growth sequence;
@@ -278,3 +281,14 @@ The required eight-hour mixed native-256K soak has not yet completed on this
 image.  Until it reports the full duration with zero raw-token, request, and
 non-finite failures, M6 remains open even though the bounded correctness and
 100-cycle gates above pass.
+
+## 2026-08-30 raw-canary8 prepared image
+
+The source-only provenance and cache-path changes were built into
+`qwen38-gb10-engine:raw-canary8` (`sha256:0ec5748380600d89a9ee3e28d188742718f3792b71b958340b1b58406387f1f6`)
+and synchronized to `gx10-02`; both image IDs match. The running service was
+not replaced while the raw-canary7 native-256K soak was active. The candidate
+image passes the in-image unit suite (129 tests, two live tests skipped), and
+its source payload inventory matches across both nodes. It will be promoted
+only after the active soak is preserved and the new image receives its own
+post-change correctness/performance evidence.

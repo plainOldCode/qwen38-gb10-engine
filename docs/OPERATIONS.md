@@ -78,6 +78,20 @@ dump or restart. The compatibility adapter intentionally refuses A0–A4 because
 the old recipe always appends NEXTN and does not expose a true radix-disable
 switch.
 
+The direct launcher mounts each durable compiler-cache root at both its legacy
+path and SGLang's canonical `~/.cache/sglang/` path. In particular,
+FlashInfer autotune data is written below `~/.cache/sglang/flashinfer` by the
+runtime even when `FLASHINFER_CACHE_DIR` is exported. The warmup inventory
+tracks Triton, FlashInfer, TileLang, CUTLASS, Torch extensions, and Inductor
+separately; a release run should pass the roots that its image is expected to
+compile.
+
+For a paired provenance artifact, `scripts/collect_artifacts.py` compares the
+engine payload inside `/opt/q38-engine` in a throw-away container on each node
+when no worker checkout is available. This content-level check is separate
+from image-ID and NCCL-library equality and fails closed under `--strict` if
+either probe is unavailable or differs.
+
 On a raw token-ID-0 event, stop the workload, preserve the artifact and both
 rank logs, quarantine the prefix lineage, then pause/drain and flush only as a
 documented recovery experiment. Do not resume the same lineage as a valid
