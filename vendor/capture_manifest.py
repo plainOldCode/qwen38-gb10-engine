@@ -181,6 +181,118 @@ def _remote_runtime_compare(
     return result
 
 
+_IMAGE_SOURCE_PROBE = (
+    "import json,sys;"
+    "from pathlib import Path;"
+    "sys.path.insert(0, '/opt/q38-engine');"
+    "from vendor.inventory import inventory;"
+    "value=inventory(Path('/opt/q38-engine'));"
+    "print(json.dumps({'inventory_sha256':value.get('inventory_sha256'),"
+    "'file_count':value.get('file_count')}))"
+)
+
+
+def _image_source_probe_command(image_name: str) -> list[str]:
+    """Build a read-only command that inventories the engine payload in an image."""
+
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--entrypoint",
+        "python3",
+        image_name,
+        "-c",
+        _IMAGE_SOURCE_PROBE,
+    ]
+
+
+def _parse_image_source_probe(stdout: str) -> dict[str, Any] | None:
+    """Parse the final JSON line from an image inventory probe."""
+
+    for line in reversed(stdout.splitlines()):
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(value, dict):
+            continue
+        digest = value.get("inventory_sha256")
+        count = value.get("file_count")
+        if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) and isinstance(count, int):
+            return {"inventory_sha256": digest, "file_count": count}
+    return None
+
+
+def _image_source_compare(*, image_name: str, worker_ssh: str | None) -> dict[str, Any]:
+    """Compare the immutable engine payload baked into both rank images.
+
+    A worker checkout is not required by the direct deployment workflow: the
+    runtime source is copied into the image at build time.  This probe makes
+    that fact auditable without treating a matching image ID alone as a
+    substitute for source contents.  It is deliberately read-only and uses a
+    throw-away container with no GPU or host mounts.
+    """
+
+    result: dict[str, Any] = {
+        "status": "not-provided" if not worker_ssh else "unavailable",
+        "passed": False,
+        "basis": "immutable-image:/opt/q38-engine",
+        "head": None,
+        "worker": None,
+        "stderr": "",
+    }
+    if not worker_ssh:
+        return result
+    try:
+        head = subprocess.run(
+            _image_source_probe_command(image_name),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        result["stderr"] = f"head probe: {type(exc).__name__}: {exc}"
+        return result
+    result["head"] = _parse_image_source_probe(head.stdout)
+    if head.returncode != 0 or result["head"] is None:
+        result["stderr"] = f"head probe exited {head.returncode}: {head.stderr[-1000:]}"
+        return result
+    remote_script = shlex.join(_image_source_probe_command(image_name))
+    try:
+        worker = subprocess.run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                worker_ssh,
+                "sh",
+                "-lc",
+                shlex.quote(remote_script),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=220,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        result["stderr"] = f"worker probe: {type(exc).__name__}: {exc}"
+        return result
+    result["worker"] = _parse_image_source_probe(worker.stdout)
+    result["stderr"] = worker.stderr[-2000:]
+    equal = (
+        worker.returncode == 0
+        and result["worker"] is not None
+        and result["head"] == result["worker"]
+    )
+    result["status"] = "equal" if equal else "mismatch"
+    result["passed"] = equal
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path, required=True)
@@ -203,6 +315,19 @@ def main() -> int:
     head_nccl = args.head_nccl
     if head_nccl.is_dir():
         head_nccl = head_nccl / "libnccl.so.2.30.7"
+    runtime_equality = _remote_runtime_compare(
+        head_image=image,
+        image_name=args.image,
+        worker_ssh=args.worker_ssh,
+        head_nccl=head_nccl,
+        worker_nccl=worker_nccl,
+    )
+    worker_equality = _worker_compare(source, args.worker_source_root)
+    if args.worker_source_root is None and args.worker_ssh:
+        # Prefer content-level image parity for direct deployments where the
+        # worker does not carry a source checkout.  A failed probe remains
+        # explicit and fail-closed under --strict.
+        worker_equality = _image_source_compare(image_name=args.image, worker_ssh=args.worker_ssh)
     document = {
         "schema": 2,
         "host": {"hostname": platform.node(), "platform": platform.platform(), "python": sys.version},
@@ -217,21 +342,15 @@ def main() -> int:
         "untracked_vendor_files": untracked,
         "software": _software_report(),
         "kernel_hashes": _kernel_hashes(source_root),
-        "worker_equality": _worker_compare(source, args.worker_source_root),
-        "runtime_equality": _remote_runtime_compare(
-            head_image=image,
-            image_name=args.image,
-            worker_ssh=args.worker_ssh,
-            head_nccl=head_nccl,
-            worker_nccl=worker_nccl,
-        ),
+        "worker_equality": worker_equality,
+        "runtime_equality": runtime_equality,
     }
     if args.diff_output:
         args.diff_output.parent.mkdir(parents=True, exist_ok=True)
         args.diff_output.write_text(diff, encoding="utf-8")
         document["git_diff_path"] = str(args.diff_output)
     strict_failures: list[str] = []
-    if args.strict and args.worker_source_root and not document["worker_equality"].get("inventory_equal"):
+    if args.strict and args.worker_ssh and not document["worker_equality"].get("passed", document["worker_equality"].get("status") == "equal"):
         strict_failures.append("worker source inventory differs")
     if args.strict and args.worker_ssh and not document["runtime_equality"].get("passed"):
         strict_failures.append("worker image/NCCL runtime differs or is unavailable")
