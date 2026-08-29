@@ -62,9 +62,10 @@ control-plane implementation alone.
 The two repository-owned containers were explicitly stopped and replaced on
 both Sparks with the paired `qwen38-gb10-engine:raw-canary2` image
 (`sha256:43b083513734d72215513fe8870a465133c81b08014765244881d18c0b81ccc9`).
-The image contains the atomic raw-token boundary patch; the source target
+That image contains the atomic raw-token boundary patch; the source target
 postcondition SHA is
 `93b52968e58d377a6ed893b0e300fcd5eb6a6cbbc19b3c4bb13b1cc387f72fae`.
+It is retained here as historical evidence only.
 
 On the live A5/max28 launch, the exact-tokenizer 120K thinking/no-tool probe
 completed 4/4 concurrent rows with 32 exact IDs each, zero raw IDs, and no
@@ -104,3 +105,30 @@ soak is therefore executed inside the runtime image with `/model` mounted.
 The native-256K mixed-traffic soak is currently an explicit background run and
 will be promoted only after the full eight-hour duration and raw-token
 postconditions are present in its artifact.
+
+## 2026-08-30 raw-canary3 verification
+
+After the historical raw-canary2 probes, both repository-owned containers were
+stopped again with the operator's approval and relaunched from the rebuilt
+`qwen38-gb10-engine:raw-canary3` image (`sha256:7be9861dbf2f6751fbed90e385337cff62fc60e60de201fdb7e0527ed155c26c`).
+The worker was synchronized from the same image ID before launch.  The A5
+profile is ready on `/health` and `/v1/models`, advertises native
+`max_model_len=262144`, and keeps FP8 E4M3 KV, NEXTN 3/1/4, and the intentional
+2000 MHz clock cap.
+
+On this final candidate image, the exact-tokenizer BANG diagnostic completed
+3/3 cycles with raw IDs observable, exact prompt/response counts, zero token
+ID-0 detections, and zero non-finite values.  Tool-call smoke and the
+thinking-disabled streaming contract also passed.  A native-256K mixed-traffic
+soak is running inside the head container with exact tokenizer contracts,
+concurrency four, and an eight-hour deadline; its artifact is not considered
+until the process exits and `native-256k-soak.json` reports `status=pass`.
+
+Read-only hardware checks taken after this relaunch passed on both nodes:
+CX7 MTU 9000, current SM clocks 1982/1969 MHz (within the 2000 MHz cap), and
+runtime NCCL 2.30.7 with equal paired-library SHA-256.  The runtime log reports
+an effective `max_running_requests=7` because the Mamba state cache is 35
+tokens with five state slots per request; the configured admission ceiling of
+28 is therefore not a capacity claim.  QSA optimized numerical parity and the
+DeepSeek-relative throughput/tokens-per-joule gates remain pending until the
+soak is complete and the server can be isolated from model memory.
