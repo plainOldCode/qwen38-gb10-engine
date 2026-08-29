@@ -46,3 +46,18 @@ The optimized vendor-kernel/reference parity, 100-cycle live evidence,
 eight-hour soak, and performance/energy release gates remain open milestones.
 No result is marked as a correctness or DeepSeek-beating pass by this
 control-plane implementation alone.
+
+## 2026-08-29 live isolation update
+
+The finite-metrics image was launched on both Sparks after the two
+repository-owned containers were explicitly stopped.  A0 through A4 each
+returned valid raw token IDs for the bounded 120K thinking/no-tool probe.  The
+earlier A5 production run still produced an all-zero raw completion and
+stopped the native-256K soak at its first detected corruption.  The reviewed
+summary is recorded in `results/2026-08-29-isolation.md`.
+
+This isolates the remaining correctness risk to the combined decode-graph plus
+radix/GDN state path; it does not promote A4 as an M6 pass because its bounded
+BANG run used estimate-only host token counts.  The service is intentionally
+left on A4 (NEXTN + radix/GDN, decode graph disabled) while A5 remains
+quarantined pending a fix and a fresh exact-tokenizer native-256K soak.
