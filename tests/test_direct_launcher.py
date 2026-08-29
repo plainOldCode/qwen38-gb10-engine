@@ -14,6 +14,7 @@ from runtime.direct_launcher import (
     _assert_launch_targets_stopped,
     _wait_for_ready,
     build_direct_plan,
+    _remove_stale,
     status_direct,
 )
 from runtime.launcher import reference_environment
@@ -146,6 +147,14 @@ class DirectLauncherTests(unittest.TestCase):
         with patch("runtime.direct_launcher._container_running", side_effect=[True, False]):
             with self.assertRaises(EngineError):
                 _assert_launch_targets_stopped(options)
+
+    def test_remote_remove_quotes_complete_shell_script(self):
+        with patch("runtime.direct_launcher._run") as run:
+            _remove_stale("q38-engine-worker", remote="gx10-02@192.168.100.11")
+        command = run.call_args.args[0]
+        self.assertEqual(command[:7], ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "gx10-02@192.168.100.11", "sh"))
+        self.assertEqual(command[7], "-lc")
+        self.assertTrue(command[8].startswith("'docker rm -f"))
 
 
 if __name__ == "__main__":

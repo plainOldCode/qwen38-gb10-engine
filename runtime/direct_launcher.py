@@ -377,7 +377,21 @@ def _remote_runtime_parity(
 def _remove_stale(name: str, *, remote: str | None = None) -> None:
     command = ("docker", "rm", "-f", name)
     if remote:
-        ssh = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", remote, "sh", "-lc", shlex.join(command))
+        # As with the worker launch command, the complete script must be one
+        # quoted argument to ``sh -lc``.  Otherwise SSH executes only
+        # ``docker`` and a stopped target remains to cause the next
+        # name-collision failure.
+        ssh = (
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            remote,
+            "sh",
+            "-lc",
+            shlex.quote(shlex.join(command)),
+        )
         _run(ssh, check=False)
     else:
         _run(command, check=False)
