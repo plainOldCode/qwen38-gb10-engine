@@ -58,7 +58,12 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertEqual(environment["KV_CACHE_DTYPE"], "fp8_e4m3")
 
     def test_direct_status_is_not_owned_without_state(self):
-        self.assertEqual(status_direct()["status"], "not-owned")
+        # A live operator launch legitimately creates the repository state
+        # file.  Isolate this negative-path unit test from that external
+        # ownership record instead of deleting a real runtime file.
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("runtime.direct_launcher.DIRECT_STATE_FILE", Path(directory) / "direct.json"):
+                self.assertEqual(status_direct()["status"], "not-owned")
 
     def test_direct_plan_carries_mtu_preflight_option(self):
         plan = build_direct_plan(

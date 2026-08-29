@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 import time
@@ -66,17 +67,34 @@ class Workload:
             "only when the component is missing. Keep the final answer short.\n"
         )
         record = "component=engine; status=stable; owner=runtime; version=2026-08-29\n"
-        cached_chars = max(1024, self.context_target * 4)
-        cached_body = (record * ((cached_chars // len(record)) + 1))[:cached_chars]
+        cached_body: str | None = None
+        if os.environ.get("Q38_TOKENIZER_PATH"):
+            cached_body, fresh_body = _exact_workload_bodies(
+                seed=seed,
+                record=record,
+                tail_record="component=fresh; status=staggered; owner=bang-001; version=2026-08-29\n",
+                context_target=self.context_target,
+                fresh_tail_target=self.fresh_tail_target,
+            )
+            if fresh and self.fresh_tail_target > 0:
+                body = fresh_body
+            else:
+                body = cached_body
+        else:
+            cached_chars = max(1024, self.context_target * 4)
+            cached_body = (record * ((cached_chars // len(record)) + 1))[:cached_chars]
+            if fresh and self.fresh_tail_target > 0:
+                tail_record = "component=fresh; status=staggered; owner=bang-001; version=2026-08-29\n"
+                tail_chars = max(1024, self.fresh_tail_target * 4)
+                body = cached_body + (tail_record * ((tail_chars // len(tail_record)) + 1))[:tail_chars]
+            else:
+                body = cached_body
         # The fresh member extends the exact cached prefix with a unique tail;
         # this models the observed >=99% prefix hit while still changing the
         # decode batch's prompt length.
-        if fresh and self.fresh_tail_target > 0:
-            tail_record = "component=fresh; status=staggered; owner=bang-001; version=2026-08-29\n"
-            tail_chars = max(1024, self.fresh_tail_target * 4)
-            body = cached_body + (tail_record * ((tail_chars // len(tail_record)) + 1))[:tail_chars]
-        else:
-            body = cached_body
+        # ``body`` is fitted with the local tokenizer above when available;
+        # hosts without the optional model dependencies retain the documented
+        # four-character estimate and mark the manifest non-exact.
         suffix = f"\ncycle={cycle}; member={'fresh' if fresh else 'cached'}; answer with READY."
         return seed + body + suffix
 
@@ -102,6 +120,106 @@ LIFECYCLE_VARIANTS = (
 
 
 _TOKENIZER_CACHE: dict[str, Any] = {}
+_EXACT_WORKLOAD_CACHE: dict[tuple[str, int, int], tuple[str, str]] = {}
+
+
+def _fit_repeated_unit(*, prefix: str, unit: str, suffix: str, target_tokens: int) -> str | None:
+    """Fit a deterministic repeated record to a tokenizer target.
+
+    ``Workload`` used a four-character estimate before the runtime image was
+    available.  Qwen's release-note record is denser than that estimate, so a
+    132K request accidentally became ~197K tokens.  When the optional local
+    tokenizer is present, choose the smallest repeated-unit count at or above
+    the requested budget with a bounded binary search.  Returning ``None``
+    cleanly selects the original estimate on developer/CI hosts.
+    """
+
+    if target_tokens < 1 or not unit or not os.environ.get("Q38_TOKENIZER_PATH"):
+        return None
+    base_count, exact = _token_count(prefix + suffix)
+    if not exact:
+        return None
+    if base_count >= target_tokens:
+        return ""
+    counts: dict[int, int] = {0: base_count}
+
+    def count_for(units: int) -> int:
+        if units not in counts:
+            count, available = _token_count(prefix + (unit * units) + suffix)
+            if not available:
+                raise RuntimeError("configured tokenizer became unavailable while fitting workload")
+            counts[units] = count
+        return counts[units]
+
+    # Estimate the record's token density from a tiny probe before choosing
+    # the binary-search upper bound.  Treating every record as one token can
+    # allocate a multi-million-token temporary string (the old 132K target
+    # produced a 3.3M-token warning in the runtime image).
+    probe_units = min(32, max(1, target_tokens - base_count))
+    probe_count = count_for(probe_units)
+    tokens_per_unit = max(1.0, (probe_count - base_count) / probe_units)
+    estimated_units = int(math.ceil((target_tokens - base_count) / tokens_per_unit * 1.25))
+    high = max(1, estimated_units)
+    while count_for(high) < target_tokens and high < target_tokens * 16 + 1024:
+        high *= 2
+    low = 0
+    while low <= high:
+        middle = (low + high) // 2
+        if count_for(middle) < target_tokens:
+            low = middle + 1
+        else:
+            high = middle - 1
+    first_at_or_above = low
+    # A repeated record advances in fairly large token increments.  A small
+    # neighbourhood is enough to select the closest at-or-above count while
+    # avoiding dozens of full 132K-token re-encodes.
+    candidates = range(max(0, first_at_or_above - 8), first_at_or_above + 9)
+    at_or_above = [(count_for(units) - target_tokens, units) for units in candidates if count_for(units) >= target_tokens]
+    if at_or_above:
+        best_units = min(at_or_above)[1]
+    else:
+        best_units = max(candidates, key=lambda units: count_for(units))
+    return unit * best_units
+
+
+def _exact_workload_bodies(*, seed: str, record: str, tail_record: str, context_target: int, fresh_tail_target: int) -> tuple[str, str]:
+    """Return cached/fresh bodies sized to the requested token budgets."""
+
+    tokenizer_path = os.environ.get("Q38_TOKENIZER_PATH", "")
+    key = (tokenizer_path, context_target, fresh_tail_target)
+    cached = _EXACT_WORKLOAD_CACHE.get(key)
+    if cached is not None:
+        return cached
+    cached_suffix = "\ncycle=0; member=cached; answer with READY."
+    cached_body = _fit_repeated_unit(
+        prefix=seed,
+        unit=record,
+        suffix=cached_suffix,
+        target_tokens=context_target,
+    )
+    if cached_body is None:
+        # The caller only reaches this helper when a tokenizer path is set,
+        # but it may still be unusable (missing optional dependencies/files).
+        # Preserve the same fallback shape as the legacy path.
+        cached_chars = max(1024, context_target * 4)
+        cached_body = (record * ((cached_chars // len(record)) + 1))[:cached_chars]
+    if fresh_tail_target > 0:
+        fresh_suffix = "\ncycle=0; member=fresh; answer with READY."
+        fresh_tail = _fit_repeated_unit(
+            prefix=seed + cached_body,
+            unit=tail_record,
+            suffix=fresh_suffix,
+            target_tokens=context_target + fresh_tail_target,
+        )
+        if fresh_tail is None:
+            tail_chars = max(1024, fresh_tail_target * 4)
+            fresh_body = cached_body + (tail_record * ((tail_chars // len(tail_record)) + 1))[:tail_chars]
+        else:
+            fresh_body = cached_body + fresh_tail
+    else:
+        fresh_body = cached_body
+    _EXACT_WORKLOAD_CACHE[key] = (cached_body, fresh_body)
+    return cached_body, fresh_body
 
 
 def _integer_token_list(value: Any) -> list[int] | None:

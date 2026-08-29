@@ -16,7 +16,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 import urllib.error
 import urllib.request
 
@@ -41,7 +41,11 @@ CASE_ACTIONS: dict[str, dict[str, Any]] = {
     "abort": {"controls": ["abort-all"], "description": "abort an isolated request while it is active"},
     "retract": {"controls": ["pause(retract)", "continue"], "description": "pause/retract then resume"},
     "immediate-retry": {"controls": [], "description": "retry immediately after an aborted request"},
-    "cache-eviction": {"controls": ["pause(inplace)", "flush", "continue"], "description": "pause, flush only as an explicit cache-eviction recovery, then resume"},
+    # SGLang's ``in_place`` pause deliberately rejects a cache flush while a
+    # request remains in the running batch.  ``retract`` moves that request
+    # back to the waiting queue, which is the supported pause mode for a
+    # flush-and-recompute cache-eviction recovery.
+    "cache-eviction": {"controls": ["pause(retract)", "continue", "flush", "continue"], "description": "retract, drain, flush as an explicit cache-eviction recovery, then resume"},
     "c4-to-c1": {"controls": [], "description": "four-member batch shrinks to one"},
     "effective-max-to-c1": {"controls": [], "description": "effective state maximum shrinks to one"},
     "tracking-boundary": {"controls": [], "description": "prefix length crosses Mamba tracking interval"},
@@ -197,7 +201,13 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
                 result["probe_error"] = type(exc).__name__
         if "probe" in result and isinstance(result["probe"], Mapping):
             _record_response(result, result["probe"])
-        aborted = result.get("probe_error") not in {None, "TimeoutError"}
+        # SGLang may close the stream cleanly with ``finish_reason=abort``
+        # instead of raising an HTTP/client exception.  Both forms prove the
+        # request was actually aborted; a normal completion does not.
+        probe = result.get("probe")
+        aborted = result.get("probe_error") not in {None, "TimeoutError"} or (
+            isinstance(probe, Mapping) and probe.get("finish_reason") == "abort"
+        )
         result.update({
             "status": "pass" if not result.get("control_error") and aborted and _controls_succeeded(result.get("control_results", [])) else "fail",
             "raw_token_ids_observable": False,
@@ -213,7 +223,15 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
             long_messages = Workload(context_target=32_000, fresh_tail_target=0).messages(cycle=0)
             future = executor.submit(client.complete, long_messages, thinking=True, tools=True, max_tokens=256)
             time.sleep(0.2)
-            for control in case["controls"]:
+            # A retract leaves the request in SGLang's waiting queue.  The
+            # flush endpoint intentionally rejects any waiting/running work,
+            # so cache-eviction must resume and drain the probe before asking
+            # for the destructive flush; the final continue verifies the
+            # post-flush scheduler state.
+            controls = case["controls"]
+            pre_flush = controls if name == "retract" else controls[:2]
+            post_flush = () if name == "retract" else controls[2:]
+            for control in pre_flush:
                 try:
                     if control.startswith("pause"):
                         mode = control.split("(", 1)[1].rstrip(")")
@@ -228,6 +246,17 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
                 result["probe"] = future.result(timeout=120)
             except Exception as exc:
                 result["probe_error"] = type(exc).__name__
+            for control in post_flush:
+                try:
+                    if control.startswith("pause"):
+                        mode = control.split("(", 1)[1].rstrip(")")
+                        result.setdefault("control_results", []).append(
+                            post_control(base_url, "pause", api_key=api_key, payload={"mode": mode})
+                        )
+                    else:
+                        result.setdefault("control_results", []).append(post_control(base_url, control, api_key=api_key))
+                except Exception as exc:
+                    result.setdefault("control_errors", []).append(f"{type(exc).__name__}: {exc}")
             if "probe" in result and isinstance(result["probe"], Mapping):
                 _record_response(result, result["probe"])
             probe_completed = "probe" in result or result.get("probe_error") not in {None, "TimeoutError"}

@@ -38,7 +38,18 @@ def post_control(
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             text = response.read().decode("utf-8", errors="replace")
-            return {"action": action, "http_status": response.status, "response": json.loads(text) if text else {}}
+            if text:
+                try:
+                    parsed: Any = json.loads(text)
+                except json.JSONDecodeError:
+                    # SGLang's /flush_cache endpoint returns a plain-text
+                    # confirmation while the other lifecycle endpoints use
+                    # JSON.  Preserve that successful response instead of
+                    # turning HTTP 200 into a client-side failure.
+                    parsed = {"text": text}
+            else:
+                parsed = {}
+            return {"action": action, "http_status": response.status, "response": parsed}
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:1000]
         raise EngineError(f"lifecycle action {action} failed with HTTP {exc.code}: {detail}") from exc
