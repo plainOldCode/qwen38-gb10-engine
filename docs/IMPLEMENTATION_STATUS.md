@@ -175,3 +175,40 @@ Its single artifact is intentionally not promoted until the process exits with
 `status=pass`; QSA numerical execution and the identical DeepSeek C1/C4/C6
 throughput/tokens-per-joule run remain queued until the serving GPU memory can
 be isolated.
+
+## 2026-08-30 raw-canary6 restart and isolated soak
+
+The raw-canary5 soak produced a real fail-closed request error while mixed
+warmup traffic was active: the server log contained `Q38 raw token canary
+detected token id 0` and returned HTTP 400.  The failed run and both rank logs
+are preserved under
+`/tmp/q38-evidence-v3/raw-canary5-soak-failed-1788027892`; it is not valid
+release evidence.  `evals/soak.py` now records the first request/canary
+failure and terminates the outer loop immediately instead of continuing an
+invalid run.
+
+With the operator's explicit approval, both repository-owned containers were
+stopped once more, without touching the stopped legacy DeepSeek/Qwen
+containers, and relaunched from `qwen38-gb10-engine:raw-canary6`
+(`sha256:e82cfef909b15f52fdb3b59395a3003224e6f73e472d66439e3e36d7f2a1ae37`).
+The paired image IDs match.  The A5 profile is ready with native
+`max_model_len=262144`, FP8 E4M3 target/draft KV, NEXTN 3/1/4, QSA/GDN Triton
+routes, NCCL 2.30.7, CX7 MTU 9000, and the intentional 2000 MHz SM cap
+(observed head/worker 1982/1969 MHz).  The fresh allocator reports effective
+`max_running_requests=6` while the configured ceiling remains 28.
+
+The clean restart's thinking+tool BANG smoke completed 3/3 cycles with exact
+120000/150008 prompt counts, raw IDs and response counts exact, zero token-zero
+detections, and zero non-finite values.  Thinking-enabled tool-call and
+thinking-disabled SSE smoke also passed.  These artifacts are under
+`/tmp/q38-evidence-v3/raw-canary6-bang3` and
+`/tmp/q38-evidence-v3/raw-canary6-tool-stream`.
+
+After that bounded API check, the service was restarted again to isolate cache
+state and an exact-tokenizer native-256K mixed-traffic soak was started in the
+head container at `/tmp/q38-native-soak-v6` (concurrency four, eight-hour
+deadline, no concurrent warmup).  It must finish with `native-256k-soak.json`
+`status=pass`, zero request errors/token-zero/non-finite values, and the full
+duration before M6 can close.  QSA numerical execution and the identical
+DeepSeek C1/C4/C6 throughput/tokens-per-joule comparison remain queued until
+the soak is complete and serving memory can be isolated.
