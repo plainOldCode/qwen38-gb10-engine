@@ -16,7 +16,7 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from engine.q38_gb10.canary import RawTokenCanary
-from engine.q38_gb10.evidence import nonfinite_paths, write_artifact
+from engine.q38_gb10.evidence import nonfinite_paths, observation_payload, write_artifact
 from evals.bang_loop_repro import OpenAIStreamClient, Workload, _response_token_count_exact, _token_count
 from evals.throughput_energy import _hardware_preflight
 
@@ -162,24 +162,33 @@ def main() -> int:
     response_token_count_exact = True
     nonfinite_numeric_values = 0
     elapsed_samples: list[float] = []
+    stop_reason: str | None = None
+    first_failure: dict[str, Any] | None = None
     while time.monotonic() < deadline:
         workload = workloads[cycles % len(workloads)]
         messages = workload.messages(cycle=cycles, fresh=bool(cycles % 2))
         cycle_started = time.monotonic()
+        cycle_failed = False
         with ThreadPoolExecutor(max_workers=args.concurrency) as executor:
-            futures = [
+            futures = {
                 executor.submit(
                     clients[index].complete,
                     messages,
                     thinking=workload.thinking,
                     tools=workload.tools,
                     max_tokens=args.max_tokens,
-                )
+                ): index
                 for index in range(args.concurrency)
-            ]
-            for index, future in enumerate(as_completed(futures)):
+            }
+            for future in as_completed(futures):
+                index = futures[future]
                 try:
                     response = future.result()
+                    if cycle_failed:
+                        # A canary/error already stopped this cycle.  The
+                        # executor still drains in-flight requests, but no
+                        # later result is allowed to mask the first failure.
+                        continue
                     nonfinite_numeric_values += len(nonfinite_paths(response))
                     ids = response.get("token_ids", ())
                     observed += bool(ids)
@@ -187,12 +196,39 @@ def main() -> int:
                     observation = canary.observe(f"soak:{cycles}:{index}", ids)
                     token_zero += int(observation.corrupted)
                     if observation.corrupted:
-                        break
-                except Exception:
+                        cycle_failed = True
+                        stop_reason = "raw-token-zero"
+                        first_failure = {
+                            "kind": "raw-token-zero",
+                            "cycle": cycles,
+                            "request_index": index,
+                            "workload": workload.name,
+                            "observation": observation_payload(observation),
+                        }
+                        for pending in futures:
+                            if pending is not future:
+                                pending.cancel()
+                except Exception as exc:
                     errors += 1
+                    if first_failure is None:
+                        stop_reason = "request-error"
+                        first_failure = {
+                            "kind": "request-error",
+                            "cycle": cycles,
+                            "request_index": index,
+                            "workload": workload.name,
+                            # HTTP bodies can contain useful canary details;
+                            # cap them so a malformed provider response cannot
+                            # turn the evidence artifact into an unbounded log.
+                            "error": repr(exc)[:2000],
+                        }
+                    cycle_failed = True
+                    for pending in futures:
+                        if pending is not future:
+                            pending.cancel()
         elapsed_samples.append(time.monotonic() - cycle_started)
         cycles += 1
-        if token_zero:
+        if cycle_failed:
             break
     result = {
         "manifest": manifest,
@@ -209,6 +245,8 @@ def main() -> int:
         "response_token_count_exact": response_token_count_exact,
         "nonfinite_numeric_values": nonfinite_numeric_values,
         "cycle_elapsed_s": elapsed_samples,
+        "stop_reason": stop_reason,
+        "first_failure": first_failure,
         "status": "pass" if errors == 0 and token_zero == 0 and observed > 0 and manifest.get("token_count_exact") and response_token_count_exact and nonfinite_numeric_values == 0 else "fail",
     }
     if args.output_dir:
