@@ -95,7 +95,26 @@ def _assert_close(name: str, actual: Any, expected: Any, *, atol: float, rtol: f
     }
 
 
-def _gqa_fixture(torch: Any, *, device: str) -> dict[str, Any]:
+def _kv_cast(torch: Any, values: Any, *, kv_format: str) -> Any:
+    """Materialize the requested KV representation for a parity fixture."""
+
+    if kv_format == "bf16":
+        return values.to(torch.bfloat16)
+    if kv_format == "fp8_e4m3":
+        # The SM121 Triton path must load FP8 E4M3 KV and widen before dot;
+        # keeping the conversion here (rather than in the kernel wrapper)
+        # makes the dtype boundary part of the numerical test.
+        dtype = getattr(torch, "float8_e4m3fn", None)
+        if dtype is None:
+            raise ImportError("this PyTorch build has no float8_e4m3fn dtype")
+        try:
+            return values.to(dtype)
+        except (RuntimeError, TypeError) as exc:
+            raise RuntimeError(f"FP8 E4M3 fixture allocation failed: {exc}") from exc
+    raise ValueError(f"unsupported executable GQA KV format: {kv_format}")
+
+
+def _gqa_fixture(torch: Any, *, device: str, kv_format: str) -> dict[str, Any]:
     from kernels.sm121.torch_reference import sparse_attention_torch
     from sglang.srt.layers.attention.qsa.sparse_attn import (
         sparse_gqa_fwd_interface_triton,
@@ -103,8 +122,8 @@ def _gqa_fixture(torch: Any, *, device: str) -> dict[str, Any]:
 
     rows, kv_rows, q_heads, kv_heads, head_dim, topk = 8, 32, 8, 1, 64, 8
     q = torch.randn((rows, q_heads, head_dim), device=device, dtype=torch.bfloat16)
-    k = torch.randn((kv_rows, kv_heads, head_dim), device=device, dtype=torch.bfloat16)
-    v = torch.randn((kv_rows, kv_heads, head_dim), device=device, dtype=torch.bfloat16)
+    k = _kv_cast(torch, torch.randn((kv_rows, kv_heads, head_dim), device=device), kv_format=kv_format)
+    v = _kv_cast(torch, torch.randn((kv_rows, kv_heads, head_dim), device=device), kv_format=kv_format)
     indices = torch.empty((rows, topk), device=device, dtype=torch.int32)
     for row in range(rows):
         indices[row] = torch.tensor(
@@ -127,13 +146,14 @@ def _gqa_fixture(torch: Any, *, device: str) -> dict[str, Any]:
                 cu_seqlens_q=torch.tensor([0, 1], device=device, dtype=torch.int32),
                 phase="prefill",
                 scale=scale,
+                kv_format=kv_format,
             )[0]
         )
     expected = torch.stack(expected_rows, dim=0)
-    return {"actual": actual, "expected": expected, "name": "sparse-gqa-prefill"}
+    return {"actual": actual, "expected": expected, "name": f"sparse-gqa-prefill-{kv_format}"}
 
 
-def _gqa_chunk_fixture(torch: Any, *, device: str) -> dict[str, Any]:
+def _gqa_chunk_fixture(torch: Any, *, device: str, kv_format: str) -> dict[str, Any]:
     from kernels.sm121.torch_reference import sparse_attention_torch
     from sglang.srt.layers.attention.qsa.sparse_attn import (
         sparse_gqa_fwd_interface_triton_ck,
@@ -147,8 +167,8 @@ def _gqa_chunk_fixture(torch: Any, *, device: str) -> dict[str, Any]:
     rows, q_heads, kv_heads, head_dim, topk = sum(q_lens), 8, 1, 64, 8
     total_kv = sum(kv_lens)
     q = torch.randn((rows, q_heads, head_dim), device=device, dtype=torch.bfloat16)
-    k = torch.randn((total_kv, kv_heads, head_dim), device=device, dtype=torch.bfloat16)
-    v = torch.randn((total_kv, kv_heads, head_dim), device=device, dtype=torch.bfloat16)
+    k = _kv_cast(torch, torch.randn((total_kv, kv_heads, head_dim), device=device), kv_format=kv_format)
+    v = _kv_cast(torch, torch.randn((total_kv, kv_heads, head_dim), device=device), kv_format=kv_format)
     indices = torch.empty((rows, topk), device=device, dtype=torch.int32)
     row = 0
     expected_rows = []
@@ -171,6 +191,7 @@ def _gqa_chunk_fixture(torch: Any, *, device: str) -> dict[str, Any]:
                     cu_seqlens_q=torch.tensor([0, 1], device=device, dtype=torch.int32),
                     phase="verify",
                     scale=scale,
+                    kv_format=kv_format,
                 )[0]
             )
             row += 1
@@ -180,7 +201,7 @@ def _gqa_chunk_fixture(torch: Any, *, device: str) -> dict[str, Any]:
     lengths = torch.tensor(kv_lens, device=device, dtype=torch.int32)
     actual = sparse_gqa_fwd_interface_triton_ck(q, k, v, indices, cu_q, cu_k, lengths, scale)
     expected = torch.stack(expected_rows, dim=0)
-    return {"actual": actual, "expected": expected, "name": "sparse-gqa-chunk-prefill"}
+    return {"actual": actual, "expected": expected, "name": f"sparse-gqa-chunk-prefill-{kv_format}"}
 
 
 def _mqa_prefill_fixture(torch: Any, *, device: str) -> dict[str, Any]:
@@ -234,7 +255,15 @@ def run(*, device: str = "cuda", seed: int = 20260830) -> dict[str, Any]:
         if device.startswith("cuda"):
             torch.cuda.manual_seed_all(seed)
         checks = []
-        for fixture in (_gqa_fixture, _gqa_chunk_fixture, _mqa_prefill_fixture, _mqa_decode_fixture):
+        # The sparse SM121 GQA operators are the production FP8 boundary and
+        # must be checked in both the BF16 oracle arm and the FP8 E4M3 arm.
+        for kv_format in ("bf16", "fp8_e4m3"):
+            for fixture in (_gqa_fixture, _gqa_chunk_fixture):
+                item = fixture(torch, device=device, kv_format=kv_format)
+                checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.20, rtol=0.20))
+        # TileLang MQA currently has a BF16 executable path; its FP8 KV
+        # support is not silently inferred from the GQA fixtures.
+        for fixture in (_mqa_prefill_fixture, _mqa_decode_fixture):
             item = fixture(torch, device=device)
             checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.20, rtol=0.20))
         return {"manifest": manifest, "status": "pass" if all(item["passed"] for item in checks) else "fail", "checks": checks}
