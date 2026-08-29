@@ -132,3 +132,9 @@ tokens with five state slots per request; the configured admission ceiling of
 28 is therefore not a capacity claim.  QSA optimized numerical parity and the
 DeepSeek-relative throughput/tokens-per-joule gates remain pending until the
 soak is complete and the server can be isolated from model memory.
+
+While this soak remains active, the parity harness was extended to execute the
+FP8 E4M3 GQA prefill/chunk fixtures in addition to the BF16 oracle fixtures.
+The resulting `raw-canary4` image (`sha256:d200aea022db60574233b54d76ae1284e22fed42ae630b26c8ad1207d9501640`)
+passed the image self-tests and is synchronized to the worker, but is not
+serving yet so the raw-canary3 soak evidence remains undisturbed.
