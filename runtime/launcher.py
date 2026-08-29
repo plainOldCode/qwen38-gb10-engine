@@ -317,7 +317,13 @@ def _metrics_status(*, base_url: str, api_key: str | None, timeout: float) -> di
             name: value
             for name, value in values.items()
             if any(fragment in name.lower() for fragment in (
-                "token_zero", "quarantine", "accept", "cache_hit", "eager_fallback", "state_slot", "queue", "ttft",
+                "token_zero", "quarantine", "accept", "cache_hit", "eager_fallback", "state_slot",
+                # Mamba metrics expose the runtime state-pool occupancy.  The
+                # configured request ceiling can be larger than the effective
+                # cap after SGLang sizes the recurrent cache, so surface these
+                # gauges in status instead of reporting only profile intent.
+                "mamba", "num_running_reqs", "max_running_requests",
+                "queue", "ttft",
             ))
         }
         return {

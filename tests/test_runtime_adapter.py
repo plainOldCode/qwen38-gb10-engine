@@ -71,6 +71,14 @@ class RuntimeAdapterTests(unittest.TestCase):
                 return Response(200, b'{"data":[{"id":"qwen"}]}')
             if request.full_url.endswith("/health"):
                 raise urllib.error.HTTPError(request.full_url, 503, "unhealthy", {}, io.BytesIO(b"detokenizer heartbeat"))
+            if request.full_url.endswith("/metrics"):
+                return Response(
+                    200,
+                    b"# TYPE sglang:mamba_available_tokens gauge\n"
+                    b"sglang:mamba_available_tokens 5\n"
+                    b"# TYPE sglang:num_running_reqs gauge\n"
+                    b"sglang:num_running_reqs 2\n",
+                )
             return Response(200, b"{}")
 
         with patch("runtime.launcher.urllib.request.urlopen", side_effect=fake_urlopen):
@@ -78,6 +86,8 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertTrue(result["api_reachable"])
         self.assertFalse(result["ready"])
         self.assertEqual(result["health"]["http_status"], 503)
+        self.assertEqual(result["metrics"]["selected"]["sglang:mamba_available_tokens"], 5.0)
+        self.assertEqual(result["metrics"]["selected"]["sglang:num_running_reqs"], 2.0)
 
 
 if __name__ == "__main__":
