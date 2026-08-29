@@ -15,7 +15,13 @@ from engine.q38_gb10.metrics import (
     prometheus_delta,
     summarize_trials,
 )
-from evals.throughput_energy import _benchmark_prompt, _count_nonfinite_prometheus, _telemetry_sample
+from evals.throughput_energy import (
+    _benchmark_prompt,
+    _count_nonfinite_prometheus,
+    _format_stream_error,
+    _telemetry_sample,
+    _validate_stream,
+)
 
 
 class MetricsTests(unittest.TestCase):
@@ -101,6 +107,14 @@ class MetricsTests(unittest.TestCase):
             Trial(concurrency=1, prompt_tokens=1, output_tokens=1, elapsed_s=math.inf)
         with self.assertRaises(ValueError):
             AcceptanceSample(accepted_tokens=1, drafted_tokens=1, acceptance_rate=math.nan)
+
+    def test_stream_validation_catches_http_200_error_events(self):
+        error = {"message": "raw token id 0", "type": "BAD_REQUEST", "code": 400}
+        self.assertEqual(_format_stream_error(error), "raw token id 0 (type=BAD_REQUEST, code=400)")
+        self.assertIn("SSE error event", _validate_stream([error], ["stop"], True))
+        self.assertIn("without finish_reason", _validate_stream([], [], True))
+        self.assertIn("without [DONE]", _validate_stream([], ["stop"], False))
+        self.assertIsNone(_validate_stream([], ["stop"], True))
 
 
 if __name__ == "__main__":

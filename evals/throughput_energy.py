@@ -92,6 +92,42 @@ def _benchmark_prompt(target_tokens: int) -> tuple[str, int, bool]:
     return prompt, target_tokens, False
 
 
+def _format_stream_error(error: Any) -> str:
+    """Render an SSE error event without dropping its structured payload."""
+
+    if isinstance(error, dict):
+        message = error.get("message")
+        code = error.get("code")
+        error_type = error.get("type")
+        if message is not None:
+            suffix = []
+            if error_type is not None:
+                suffix.append(f"type={error_type}")
+            if code is not None:
+                suffix.append(f"code={code}")
+            return str(message) + (f" ({', '.join(suffix)})" if suffix else "")
+    return str(error)
+
+
+def _validate_stream(stream_errors: list[Any], finish_reasons: list[str], stream_done: bool) -> str | None:
+    """Fail closed on an HTTP-200 stream carrying an error or no terminator.
+
+    SGLang/OpenAI-compatible streaming transports can send an error as an SSE
+    JSON event after the HTTP headers have already been committed.  Treating
+    that event as an ordinary empty chunk makes a failed request look like a
+    successful throughput sample, so the benchmark must validate the stream
+    itself rather than relying on the HTTP status alone.
+    """
+
+    if stream_errors:
+        return "SSE error event: " + "; ".join(_format_stream_error(error) for error in stream_errors)
+    if not finish_reasons:
+        return "stream ended without finish_reason"
+    if not stream_done:
+        return "stream ended without [DONE]"
+    return None
+
+
 def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key: str | None) -> dict[str, Any]:
     body = json.dumps({
         "model": model,
@@ -117,22 +153,32 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
     output = 0
     completion_tokens = None
     nonfinite_numeric_values = 0
+    stream_errors: list[Any] = []
+    finish_reasons: list[str] = []
+    stream_done = False
     with urllib.request.urlopen(request, timeout=600) as response:
         for line in response:
             if not line.startswith(b"data:"):
                 continue
             data = line[5:].strip()
             if data == b"[DONE]":
+                stream_done = True
                 continue
             try:
                 chunk = json.loads(data)
             except json.JSONDecodeError:
+                continue
+            if isinstance(chunk, dict) and chunk.get("error") is not None:
+                stream_errors.append(chunk["error"])
                 continue
             nonfinite_numeric_values += len(nonfinite_paths(chunk))
             observed_completion_tokens = _completion_tokens(chunk)
             if observed_completion_tokens is not None:
                 completion_tokens = observed_completion_tokens
             for choice in chunk.get("choices", []):
+                finish_reason = choice.get("finish_reason")
+                if finish_reason is not None:
+                    finish_reasons.append(str(finish_reason))
                 delta = choice.get("delta", {})
                 content = delta.get("content", "") or ""
                 reasoning = delta.get("reasoning_content", "") or ""
@@ -149,6 +195,7 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
     itl = None
     if first and last_generated and isinstance(completion_tokens, int) and completion_tokens > 1:
         itl = max(0.0, (last_generated - first) / (completion_tokens - 1))
+    stream_error = _validate_stream(stream_errors, finish_reasons, stream_done)
     return {
         "elapsed_s": elapsed,
         "ttft_s": prompt_elapsed,
@@ -157,7 +204,11 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
         "output_chars": output,
         "completion_tokens": completion_tokens,
         "nonfinite_numeric_values": nonfinite_numeric_values,
-        "error": None,
+        "finish_reason": finish_reasons[-1] if finish_reasons else None,
+        "finish_reasons": finish_reasons,
+        "stream_done": stream_done,
+        "sse_errors": stream_errors,
+        "error": stream_error,
     }
 
 
@@ -340,6 +391,7 @@ def main() -> int:
         return 0
     rows: list[Trial] = []
     metric_deltas: list[dict[str, float]] = []
+    request_evidence: list[dict[str, Any]] = []
     metric_errors: list[str] = []
     gpu_telemetry: list[dict[str, Any]] = []
     nonfinite_numeric_values = 0
@@ -373,7 +425,6 @@ def main() -> int:
                     try:
                         responses.append(future.result())
                     except Exception as exc:  # retain a failed trial as evidence
-                        errors += 1
                         responses.append({
                             "elapsed_s": None,
                             "ttft_s": None,
@@ -384,7 +435,10 @@ def main() -> int:
                             "per_stream_tok_s": None,
                             "error": f"{type(exc).__name__}: {exc}",
                         })
-                    nonfinite_numeric_values += int(responses[-1].get("nonfinite_numeric_values", 0) or 0)
+                    response = responses[-1]
+                    if response.get("error"):
+                        errors += 1
+                    nonfinite_numeric_values += int(response.get("nonfinite_numeric_values", 0) or 0)
             elapsed = time.monotonic() - started
             power_after, telemetry_after = _telemetry_sample(args.worker_ssh)
             gpu_telemetry.append({
@@ -428,6 +482,19 @@ def main() -> int:
             acceptance = []
             if accepted is not None and drafted is not None and drafted > 0 and 0 <= accepted <= drafted:
                 acceptance.append(AcceptanceSample(accepted, drafted, accepted / drafted))
+            response_errors = [response.get("error") for response in responses if response.get("error")]
+            finish_reasons = [
+                reason
+                for response in responses
+                for reason in response.get("finish_reasons", [])
+            ]
+            request_evidence.append({
+                "concurrency": concurrency,
+                "trial": trial_number + 1,
+                "response_errors": response_errors,
+                "finish_reasons": finish_reasons,
+                "stream_done": all(response.get("stream_done", False) for response in responses),
+            })
             rows.append(Trial(
                 concurrency=concurrency,
                 prompt_tokens=prompt_tokens_one * concurrency,
@@ -451,7 +518,7 @@ def main() -> int:
                 acceptance_rate_override=acceptance_ratio if acceptance_ratio is not None and 0 <= acceptance_ratio <= 1 else None,
                 power=power,
                 errors=errors,
-                token_count_exact=prompt_exact and len(observed_tokens) == len(responses),
+                token_count_exact=prompt_exact and len(observed_tokens) == len(responses) and errors == 0,
             ))
             print(
                 f"c={concurrency} trial={trial_number + 1}/{args.trials} "
@@ -480,6 +547,7 @@ def main() -> int:
                 "acceptance_rate": trial.acceptance_rate,
                 "tokens_per_joule": trial.tokens_per_joule,
                 "provider_metrics_delta": metric_deltas[index] if index < len(metric_deltas) else {},
+                **(request_evidence[index] if index < len(request_evidence) else {}),
             }
             for index, trial in enumerate(rows)
         ],
