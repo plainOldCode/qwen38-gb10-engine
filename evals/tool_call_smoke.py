@@ -114,7 +114,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8888/v1")
     parser.add_argument("--model", default=os.environ.get("Q38_SERVED_MODEL_NAME", "Qwen3.8-Flash-Next-NVFP4"))
-    parser.add_argument("--max-tokens", type=int, default=64)
+    # Thinking-enabled tool calls need room for the short reasoning prefix
+    # before the JSON arguments.  A 64-token cap can truncate a valid call
+    # (leaving an empty argument string) even when the engine is healthy.
+    parser.add_argument("--max-tokens", type=int, default=256)
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
