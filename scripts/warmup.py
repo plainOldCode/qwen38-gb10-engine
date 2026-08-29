@@ -100,6 +100,7 @@ def main() -> int:
         CacheRoot("tilelang", _cache_path(q38_name="Q38_TILELANG_CACHE", runtime_name="TILELANG_CACHE_DIR", fallback=".cache/q38-engine/tilelang")),
         CacheRoot("cutlass", _cache_path(q38_name="Q38_CUTLASS_CACHE", runtime_name="CUTLASS_CACHE_DIR", fallback=".cache/q38-engine/cutlass")),
         CacheRoot("torch_extensions", _cache_path(q38_name="Q38_TORCH_EXTENSIONS_CACHE", runtime_name="TORCH_EXTENSIONS_DIR", fallback=".cache/q38-engine/torch_extensions")),
+        CacheRoot("inductor", _cache_path(q38_name="Q38_INDUCTOR_CACHE", runtime_name="TORCHINDUCTOR_CACHE_DIR", fallback=".cache/q38-engine/inductor")),
     ]
     before_cache = snapshot(roots)
     worker_roots = None

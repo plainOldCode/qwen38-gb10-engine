@@ -41,9 +41,18 @@ TORCH_NCCL_SO_PATH = "/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/li
 CACHE_MOUNTS = (
     ("triton", "/root/.triton"),
     ("flashinfer", "/root/.cache/flashinfer"),
+    # SGLang's FlashInfer integration resolves its autotune database below
+    # ``~/.cache/sglang`` even when FLASHINFER_CACHE_DIR is set.  Mount the
+    # same durable host root at both locations so a provider upgrade cannot
+    # silently turn warmup into a per-container JIT.
+    ("flashinfer", "/root/.cache/sglang/flashinfer"),
     ("tilelang", "/root/.cache/tilelang"),
+    ("tilelang", "/root/.cache/sglang/tilelang"),
     ("cutlass", "/root/.cache/cutlass"),
+    ("cutlass", "/root/.cache/sglang/cutlass"),
     ("torch_extensions", "/root/.cache/torch_extensions"),
+    ("torch_extensions", "/root/.cache/sglang/torch_extensions"),
+    ("inductor", "/root/.cache/sglang/inductor"),
 )
 # The previous Mia recipe uses these names.  A host-network launch with the
 # same API/distributed ports must never silently coexist with it: doing so can
@@ -170,10 +179,11 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
         "TRITON_CACHE_DIR": "/root/.triton",
-        "FLASHINFER_CACHE_DIR": "/root/.cache/flashinfer",
-        "TILELANG_CACHE_DIR": "/root/.cache/tilelang",
-        "CUTLASS_CACHE_DIR": "/root/.cache/cutlass",
-        "TORCH_EXTENSIONS_DIR": "/root/.cache/torch_extensions",
+        "FLASHINFER_CACHE_DIR": "/root/.cache/sglang/flashinfer",
+        "TILELANG_CACHE_DIR": "/root/.cache/sglang/tilelang",
+        "CUTLASS_CACHE_DIR": "/root/.cache/sglang/cutlass",
+        "TORCH_EXTENSIONS_DIR": "/root/.cache/sglang/torch_extensions",
+        "TORCHINDUCTOR_CACHE_DIR": "/root/.cache/sglang/inductor",
         # PyTorch ProcessGroupNCCL flight-recorder settings.  The pinned
         # runtime uses TORCH_FR_BUFFER_SIZE; keep the older spelling too so a
         # diagnostic image still records its ring buffer.
