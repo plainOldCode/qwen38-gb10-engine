@@ -19,6 +19,20 @@ from engine.q38_gb10.cache import CacheRoot, postcondition, snapshot, snapshot_r
 from evals.throughput_energy import _benchmark_prompt
 
 
+def _cache_path(*, q38_name: str, runtime_name: str, fallback: str) -> Path:
+    """Resolve a cache root consistently on host and inside the image.
+
+    The direct launcher mounts persistent roots at the absolute paths exported
+    by ``TRITON_CACHE_DIR``/friends.  A container's working directory is not
+    the repository root, so using ``.cache/q38-engine/...`` unconditionally
+    can inspect an empty shadow directory and falsely fail the warmup
+    postcondition.  Keep the repository-relative fallback for host runs while
+    preferring the runtime path when present.
+    """
+
+    return Path(os.environ.get(q38_name) or os.environ.get(runtime_name) or fallback)
+
+
 def request(base_url: str, model: str, prompt: str, *, api_key: str | None, max_tokens: int) -> dict:
     body = json.dumps({
         "model": model,
@@ -77,11 +91,11 @@ def main() -> int:
         print(json.dumps({"mode": "dry-run", "manifest": manifest}, indent=2, sort_keys=True))
         return 0
     roots = [
-        CacheRoot("triton", Path(os.environ.get("Q38_TRITON_CACHE", ".cache/q38-engine/triton"))),
-        CacheRoot("flashinfer", Path(os.environ.get("Q38_FLASHINFER_CACHE", ".cache/q38-engine/flashinfer"))),
-        CacheRoot("tilelang", Path(os.environ.get("Q38_TILELANG_CACHE", ".cache/q38-engine/tilelang"))),
-        CacheRoot("cutlass", Path(os.environ.get("Q38_CUTLASS_CACHE", ".cache/q38-engine/cutlass"))),
-        CacheRoot("torch_extensions", Path(os.environ.get("Q38_TORCH_EXTENSIONS_CACHE", ".cache/q38-engine/torch_extensions"))),
+        CacheRoot("triton", _cache_path(q38_name="Q38_TRITON_CACHE", runtime_name="TRITON_CACHE_DIR", fallback=".cache/q38-engine/triton")),
+        CacheRoot("flashinfer", _cache_path(q38_name="Q38_FLASHINFER_CACHE", runtime_name="FLASHINFER_CACHE_DIR", fallback=".cache/q38-engine/flashinfer")),
+        CacheRoot("tilelang", _cache_path(q38_name="Q38_TILELANG_CACHE", runtime_name="TILELANG_CACHE_DIR", fallback=".cache/q38-engine/tilelang")),
+        CacheRoot("cutlass", _cache_path(q38_name="Q38_CUTLASS_CACHE", runtime_name="CUTLASS_CACHE_DIR", fallback=".cache/q38-engine/cutlass")),
+        CacheRoot("torch_extensions", _cache_path(q38_name="Q38_TORCH_EXTENSIONS_CACHE", runtime_name="TORCH_EXTENSIONS_DIR", fallback=".cache/q38-engine/torch_extensions")),
     ]
     before_cache = snapshot(roots)
     worker_roots = None
