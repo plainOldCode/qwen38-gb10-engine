@@ -30,6 +30,13 @@ NCCL flight recorder (`TORCH_FR_BUFFER_SIZE=2000`, timeout dump and monitoring
 enabled) and persists the dump stem in the mounted Triton cache. Archive both
 `comm_lib_trace_rank_*` files before another dump or restart.
 
+After both containers are started, the direct launcher waits for the paired
+ranks and successful `/health` plus `/v1/models` responses before writing
+ownership state. If the legacy `qwen38-flash-next-head` or
+`qwen38-flash-next-worker` container is still running, launch fails closed and
+asks the operator to stop it explicitly; no unrelated serving container is
+removed implicitly.
+
 `container-entrypoint.sh` imports `Q38_API_KEY` by environment name and adds
 the native `--api-key` flag inside the container, so credentials do not appear
 in generated dry-run plans or remote SSH command lines. `runtime/q38_plugin.py`

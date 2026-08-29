@@ -8,7 +8,13 @@ from unittest.mock import patch
 
 from engine.q38_gb10.profiles import load_profile
 from engine.q38_gb10.errors import EngineError
-from runtime.direct_launcher import DirectLaunchOptions, build_direct_plan, status_direct
+from runtime.direct_launcher import (
+    DirectLaunchOptions,
+    _assert_no_legacy_collision,
+    _wait_for_ready,
+    build_direct_plan,
+    status_direct,
+)
 from runtime.launcher import reference_environment
 
 
@@ -105,6 +111,23 @@ class DirectLauncherTests(unittest.TestCase):
         with patch.dict("os.environ", {"PORT": "not-an-int"}, clear=False):
             with self.assertRaises(EngineError):
                 DirectLaunchOptions().resolved()
+
+    def test_legacy_container_collision_fails_closed(self):
+        options = DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen").resolved()
+        with patch(
+            "runtime.direct_launcher._running_container_names",
+            return_value=(
+                {"qwen38-flash-next-head"},
+                {"qwen38-flash-next-worker"},
+            ),
+        ):
+            with self.assertRaises(EngineError):
+                _assert_no_legacy_collision(options)
+
+    def test_ready_timeout_must_be_positive(self):
+        options = DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen").resolved()
+        with self.assertRaises(EngineError):
+            _wait_for_ready(options, timeout_s=0)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,10 @@ PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a5-production-fp8 --
 PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a0-oracle --direct --dry-run \
   --model-path /path/to/model-snapshot --worker-model-path /path/to/model-snapshot
 
+# direct launch waits for both ranks and API readiness (default 900 s)
+Q38_API_KEY=... PYTHONPATH=. python3 -m engine.q38_gb10.cli serve \
+  --profile a5-production-fp8 --direct --ready-timeout 900
+
 # launch/observe/stop the repository-owned wrapper
 Q38_API_KEY=... PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a5-production-fp8
 PYTHONPATH=. python3 -m engine.q38_gb10.cli status --base-url http://127.0.0.1:8888/v1

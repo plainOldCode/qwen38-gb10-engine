@@ -16,6 +16,8 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -42,6 +44,11 @@ CACHE_MOUNTS = (
     ("cutlass", "/root/.cache/cutlass"),
     ("torch_extensions", "/root/.cache/torch_extensions"),
 )
+# The previous Mia recipe uses these names.  A host-network launch with the
+# same API/distributed ports must never silently coexist with it: doing so can
+# bind the wrong server or consume the same two GPUs.  We only detect these
+# names here; removal remains an explicit operator action.
+LEGACY_CONTAINER_NAMES = ("qwen38-flash-next-head", "qwen38-flash-next-worker")
 
 
 @dataclass(frozen=True)
@@ -368,6 +375,90 @@ def _remote_test(worker_ssh: str, expression: str) -> bool:
     return _run(command, check=False).returncode == 0
 
 
+def _running_container_names(*, worker_ssh: str | None = None) -> tuple[set[str], set[str]]:
+    """Return local/remote running container names for collision preflight."""
+
+    local = _run(("docker", "ps", "--format", "{{.Names}}"), check=False)
+    local_names = {line.strip() for line in local.stdout.splitlines() if line.strip()}
+    remote_names: set[str] = set()
+    if worker_ssh:
+        remote = _run(
+            (
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                worker_ssh,
+                "sh",
+                "-lc",
+                shlex.quote("docker ps --format '{{.Names}}'"),
+            ),
+            check=False,
+        )
+        remote_names = {line.strip() for line in remote.stdout.splitlines() if line.strip()}
+    return local_names, remote_names
+
+
+def _assert_no_legacy_collision(options: DirectLaunchOptions) -> None:
+    """Fail before any mutation when the legacy recipe still owns the ports."""
+
+    local_names, remote_names = _running_container_names(worker_ssh=options.worker_ssh)
+    local_conflicts = sorted(local_names.intersection({LEGACY_CONTAINER_NAMES[0]}))
+    remote_conflicts = sorted(remote_names.intersection({LEGACY_CONTAINER_NAMES[1]}))
+    if local_conflicts or remote_conflicts:
+        conflicts = ", ".join(
+            [*(f"head:{name}" for name in local_conflicts), *(f"worker:{name}" for name in remote_conflicts)]
+        )
+        raise EngineError(
+            "legacy Qwen containers are still running (" + conflicts + "); "
+            "stop them explicitly before launching q38-engine"
+        )
+
+
+def _http_ready(url: str, *, api_key: str | None, timeout: float = 2.0) -> bool:
+    """Return true only for a successful, finite readiness response."""
+
+    request = urllib.request.Request(url, method="GET")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return 200 <= response.status < 300
+    except (OSError, urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
+        return False
+
+
+def _wait_for_ready(options: DirectLaunchOptions, *, timeout_s: float = 900.0) -> None:
+    """Wait for both ranks and the API health/models contract after launch."""
+
+    if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool) or timeout_s <= 0:
+        raise EngineError("ready timeout must be a positive number")
+    endpoint_host = options.host
+    if endpoint_host in {"0.0.0.0", "::", "[::]"}:
+        endpoint_host = "127.0.0.1"
+    base = f"http://{endpoint_host}:{options.port}"
+    api_key = os.environ.get("Q38_API_KEY")
+    deadline = time.monotonic() + float(timeout_s)
+    while time.monotonic() < deadline:
+        head_running = _run(
+            ("docker", "inspect", "--format", "{{.State.Running}}", options.head_container),
+            check=False,
+        )
+        worker_running = _remote_test(
+            options.worker_ssh,
+            f"test \"$(docker inspect --format '{{{{.State.Running}}}}' {shlex.quote(options.worker_container)} 2>/dev/null)\" = true",
+        )
+        if head_running.returncode == 0 and head_running.stdout.strip().lower() == "true" and worker_running:
+            if _http_ready(base + "/health", api_key=api_key) and _http_ready(base + "/v1/models", api_key=api_key):
+                return
+        time.sleep(min(2.0, max(0.1, deadline - time.monotonic())))
+    raise EngineError(
+        f"q38-engine containers did not become healthy within {float(timeout_s):.0f}s; "
+        "inspect both rank logs before retrying"
+    )
+
+
 def _write_direct_state(values: Mapping[str, Any]) -> None:
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     temporary = DIRECT_STATE_FILE.with_suffix(".tmp")
@@ -417,7 +508,13 @@ def status_direct() -> dict[str, Any]:
     }
 
 
-def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float = 5.0) -> DirectLaunchPlan:
+def start_direct(
+    plan: DirectLaunchPlan,
+    *,
+    dry_run: bool = False,
+    wait_s: float = 5.0,
+    ready_timeout_s: float = 900.0,
+) -> DirectLaunchPlan:
     if dry_run:
         return plan
     options = DirectLaunchOptions(**plan.options)
@@ -465,6 +562,7 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
         raise EngineError(
             f"worker image is not present: {profile_image(plan)}; run runtime/sync_image.sh first"
         )
+    _assert_no_legacy_collision(options)
     nccl_path = Path(options.head_nccl_dir) / NCCL_SO_NAME
     if not nccl_path.is_file():
         raise EngineError(f"required head NCCL runtime is missing: {nccl_path}")
@@ -542,6 +640,12 @@ def start_direct(plan: DirectLaunchPlan, *, dry_run: bool = False, wait_s: float
     if head.returncode != 0:
         _remove_stale(options.worker_container, remote=options.worker_ssh)
         raise EngineError(f"head launch failed: {head.stderr[-1000:]}")
+    try:
+        _wait_for_ready(options, timeout_s=ready_timeout_s)
+    except EngineError:
+        _remove_stale(options.head_container)
+        _remove_stale(options.worker_container, remote=options.worker_ssh)
+        raise
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     _write_direct_state(
         {

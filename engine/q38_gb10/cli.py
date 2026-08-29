@@ -95,7 +95,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         }
         plan = build_direct_plan(profile, DirectLaunchOptions(**option_values))
         if not args.dry_run:
-            start_direct(plan)
+            start_direct(plan, ready_timeout_s=args.ready_timeout)
     else:
         plan = start(
             profile,
@@ -253,6 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--worker-nccl-dir")
     serve_parser.add_argument("--skip-clock-preflight", action="store_true", help="explicitly skip read-only 2000 MHz cap verification")
     serve_parser.add_argument("--skip-mtu-preflight", action="store_true", help="explicitly skip read-only CX7 MTU 9000 verification")
+    serve_parser.add_argument("--ready-timeout", type=float, default=900.0, help="seconds to wait for both ranks and /health after a direct launch")
     serve_parser.set_defaults(func=cmd_serve)
 
     stop_parser = subparsers.add_parser("stop", help="stop the launcher process owned by this repository")
