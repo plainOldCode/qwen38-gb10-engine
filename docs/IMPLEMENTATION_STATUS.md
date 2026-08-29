@@ -56,8 +56,11 @@ earlier A5 production run still produced an all-zero raw completion and
 stopped the native-256K soak at its first detected corruption.  The reviewed
 summary is recorded in `results/2026-08-29-isolation.md`.
 
-This isolates the remaining correctness risk to the combined decode-graph plus
-radix/GDN state path; it does not promote A4 as an M6 pass because its bounded
-BANG run used estimate-only host token counts.  The service is intentionally
-left on A4 (NEXTN + radix/GDN, decode graph disabled) while A5 remains
-quarantined pending a fix and a fresh exact-tokenizer native-256K soak.
+The bounded matrix points at the combined decode-graph plus radix/GDN state
+path, but A5 also uses a larger `max_running_requests=28` state pool while
+A0–A4 use `8`; a capacity-matched combined arm is still needed before naming
+one component as the cause.  A4 is not an M6 pass merely because its bounded
+BANG run is clean: the full 100-cycle/native-256K evidence is still required.
+The service is intentionally left on A4 (NEXTN + radix/GDN, decode graph
+disabled) while A5 remains quarantined pending the isolation fix and a fresh
+exact-tokenizer native-256K soak.

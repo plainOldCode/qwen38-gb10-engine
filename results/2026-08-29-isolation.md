@@ -33,9 +33,11 @@ an exact-count release artifact.  Every completed row below had 32 IDs,
 | A5 production | on | on | on | **failed**: the prior finite-image probe returned 64 IDs all equal to `0` (`!`) for four 120K thinking/no-tool requests |
 
 A5 also stopped the native-256K soak at cycle 11 after one raw zero
-detection.  A0–A4 being clean while A5 is corrupt localizes the remaining
-  live issue to the combined decode-graph plus radix/GDN state path; it does
-  not prove that either feature is safe in every workload by itself.
+detection.  A0–A4 being clean while A5 is corrupt points at the combined
+decode-graph plus radix/GDN state path **or** an A5 capacity-dependent state
+mapping: A0–A4 use `max_running_requests=8`, whereas A5 uses the intended
+`28`-request pool.  A capacity-matched combined arm is still required before
+claiming a single component as the cause.
 
 ## Additional bounded evidence
 
