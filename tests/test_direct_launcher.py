@@ -73,7 +73,11 @@ class DirectLauncherTests(unittest.TestCase):
             DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
         )
         rendered = shlex.join(plan.worker_ssh_command)
-        self.assertIn("sh -lc 'docker run", rendered)
+        self.assertIn(" sh -lc ", rendered)
+        # The final SSH argument must itself be quoted for the remote shell;
+        # otherwise ``sh -lc`` executes only ``docker`` and treats ``run`` as
+        # its $0 argument.
+        self.assertTrue(plan.worker_ssh_command[-1].startswith("'docker run"))
 
     def test_huggingface_snapshot_mounts_sibling_blobs(self):
         # Snapshot files are relative symlinks to ``../../blobs``.  The direct

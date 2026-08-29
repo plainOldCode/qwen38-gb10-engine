@@ -282,7 +282,22 @@ def build_direct_plan(profile: EngineProfile, options: DirectLaunchOptions | Non
     }
     head = _docker_command(profile, opts, rank=0, container=opts.head_container, model_path=opts.model_path, cache_dir=opts.head_cache_dir, node_env=head_env)
     worker = _docker_command(profile, opts, rank=1, container=opts.worker_container, model_path=opts.worker_model_path, cache_dir=opts.worker_cache_dir, node_env=worker_env)
-    remote = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", opts.worker_ssh, "sh", "-lc", shlex.join(worker))
+    # ``ssh`` concatenates command arguments before sending them to the
+    # remote login shell.  Quote the complete Docker command so ``sh -lc``
+    # receives it as its command string; without this extra layer only the
+    # first token (``docker``) is executed and the worker silently never
+    # starts.
+    remote = (
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        opts.worker_ssh,
+        "sh",
+        "-lc",
+        shlex.quote(shlex.join(worker)),
+    )
     notes = []
     if not Path(opts.model_path).exists():
         notes.append("head model path is not present on this host (execution will fail closed)")
