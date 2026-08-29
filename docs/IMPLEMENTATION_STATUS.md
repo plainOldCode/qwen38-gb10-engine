@@ -98,6 +98,17 @@ evidence so far. A fresh exact-tokenizer 100-cycle/native-256K run, the
 eight-hour mixed-context soak, QSA numerical parity fixtures, and the
 DeepSeek-relative throughput/tokens-per-joule gates remain open.
 
+The subsequent clean raw-canary6 native-256K soak did not reach its duration
+gate.  Its first four-request `native-256k-thinking-tools` batch produced
+provider token ID 0 during prefill at position 0; the raw-token guard correctly
+rejected all four requests with HTTP 400 and quarantined the shared prefix
+lineage.  The failure bundle is preserved under
+`/tmp/q38-evidence-v3/raw-canary6-soak-failed-1788030451` and remains a
+correctness failure, not a pass.  The soak harness also exposed and fixed a
+secondary reporting bug that had attempted to read a nonexistent
+`Workload.name` attribute while serializing the first failure; future runs now
+retain the workload name, request index, and bounded canary observation.
+
 The paired shape-ladder warmup completed on both cache roots with no request
 errors or non-finite values. Its host-side prompt contracts were estimate-only
 because the host does not contain the model tokenizer; the exact-tokenizer

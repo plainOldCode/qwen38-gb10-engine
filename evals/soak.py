@@ -165,7 +165,13 @@ def main() -> int:
     stop_reason: str | None = None
     first_failure: dict[str, Any] | None = None
     while time.monotonic() < deadline:
-        workload = workloads[cycles % len(workloads)]
+        workload_index = cycles % len(workloads)
+        workload = workloads[workload_index]
+        # ``Workload`` is the transport-only value object and intentionally
+        # has no display name.  Keep the manifest's traffic name alongside
+        # the selected object so a request failure can be serialized without
+        # raising a secondary AttributeError that masks the raw-token event.
+        workload_name = str(SOAK_TRAFFIC[workload_index]["name"])
         messages = workload.messages(cycle=cycles, fresh=bool(cycles % 2))
         cycle_started = time.monotonic()
         cycle_failed = False
@@ -202,7 +208,7 @@ def main() -> int:
                             "kind": "raw-token-zero",
                             "cycle": cycles,
                             "request_index": index,
-                            "workload": workload.name,
+                            "workload": workload_name,
                             "observation": observation_payload(observation),
                         }
                         for pending in futures:
@@ -216,7 +222,7 @@ def main() -> int:
                             "kind": "request-error",
                             "cycle": cycles,
                             "request_index": index,
-                            "workload": workload.name,
+                            "workload": workload_name,
                             # HTTP bodies can contain useful canary details;
                             # cap them so a malformed provider response cannot
                             # turn the evidence artifact into an unbounded log.
