@@ -126,8 +126,14 @@ def _gqa_fixture(torch: Any, *, device: str, kv_format: str) -> dict[str, Any]:
     v = _kv_cast(torch, torch.randn((kv_rows, kv_heads, head_dim), device=device), kv_format=kv_format)
     indices = torch.empty((rows, topk), device=device, dtype=torch.int32)
     for row in range(rows):
-        indices[row] = torch.tensor(
-            [(row * 3 + column * 5) % kv_rows for column in range(topk)],
+        # The packed Triton contract uses -1 sentinels for causal positions
+        # outside the row's visible prefix.  Supplying a physical row there
+        # would make the optimized kernel attend to future tokens while the
+        # torch oracle (correctly) masks them.
+        width = min(topk, row + 1)
+        indices[row].fill_(-1)
+        indices[row, :width] = torch.tensor(
+            [(row * 3 + column * 5) % kv_rows for column in range(width)],
             device=device,
             dtype=torch.int32,
         )
@@ -180,7 +186,9 @@ def _gqa_chunk_fixture(torch: Any, *, device: str, kv_format: str) -> dict[str, 
             visible = kv_len - q_len + relative + 1
             width = min(topk, visible)
             values = [(relative * 5 + column * 3) % kv_len for column in range(width)]
-            indices[row].fill_(0)
+            # Unused causal slots are sentinel-padded; the Triton kernel
+            # masks them with ``token >= 0`` before gathering K/V.
+            indices[row].fill_(-1)
             indices[row, :width] = torch.tensor(values, device=device, dtype=torch.int32)
             expected_rows.append(
                 sparse_attention_torch(

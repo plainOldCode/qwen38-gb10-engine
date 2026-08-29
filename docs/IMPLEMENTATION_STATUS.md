@@ -223,3 +223,57 @@ deadline, no concurrent warmup).  It must finish with `native-256k-soak.json`
 duration before M6 can close.  QSA numerical execution and the identical
 DeepSeek C1/C4/C6 throughput/tokens-per-joule comparison remain queued until
 the soak is complete and serving memory can be isolated.
+
+## 2026-08-30 raw-canary7 production validation
+
+The operator approved stopping only the two repository-owned Q38 containers.
+Both were replaced with the paired `qwen38-gb10-engine:raw-canary7` image
+(`sha256:df0b4eb4b2db030c3d30caa456ff7fa0ee8de525b75e25c10a21dfbc4cfaea23`)
+and the A5 production profile was brought back to ready state.  The legacy
+DeepSeek and Mia Qwen containers remained stopped and untouched.  Runtime
+NCCL is 2.30.7 with equal paired library hashes, CX7 MTU is 9000 on both
+links, and observed SM clocks are 1982/1969 MHz under the intentional 2000
+MHz cap.  The configured request ceiling is 28; the runtime Mamba allocator
+reports an effective capacity of 7, so C6 is tested against the measured pool
+and is not inferred from the configured value.
+
+The rebuilt image passed the QSA numerical execution fixture for BF16 and FP8
+E4M3 GQA prefill/chunk paths plus MQA prefill/decode (six checks, finite
+outputs, declared tolerances).  The A0/A2/A3/A4 isolation arms also completed
+their bounded exact-native-context probes.  A1 (NEXTN eager without graph or
+radix reuse) produced one fail-closed raw-token-zero at prefill position 0 in
+its bounded probe; this is retained as isolation evidence and is not treated
+as a production pass.
+
+On the running A5 path, exact-tokenizer evidence is now available under
+`/tmp/q38-evidence-v3`:
+
+* the first native-256K thinking+tools batch ran four concurrent 260,000-token
+  requests with 4/4 raw-ID responses, exact counts, no token-zero detections,
+  no request errors, and no non-finite values (153.48 seconds);
+* BANG-001 completed 100/100 C1→C2→C1 cycles with exact prompt and response
+  counts, raw IDs observable, zero detections, and zero non-finite values;
+* the deterministic structured tool-call and thinking-disabled SSE stream
+  contracts passed; the stream returned the required done sentinel and
+  `READY` content;
+* normal completion, disconnect/health, retract/continue, immediate retry,
+  C4→C1, effective-max→C1, tracking-boundary, and page-boundary lifecycle
+  cases passed.  Abort-all and cache-flush remain skipped because they are
+  destructive controls and require a separate operator approval;
+* the exact 128/1024/4096/16384 shape ladder passed with a persisted Triton
+  cache postcondition and all four warm requests reporting their expected
+  cached-token counts.
+
+The paired 256-input/128-output, thinking-disabled performance run at 2000 MHz
+completed three trials at each concurrency with no request or non-finite
+errors.  Medians were C1 35.00 stream tok/s and 1.232 tokens/J, C4 97.94
+aggregate tok/s and 2.936 tokens/J, and C6 121.70 aggregate tok/s and 3.694
+tokens/J.  C4/C6 energy medians exceed the recorded DeepSeek references, but
+throughput does not; C1 also remains below the 40 tok/s representative Hermes
+target.  Therefore M7 is open and no DeepSeek-beating or release-performance
+claim is made.
+
+The required eight-hour mixed native-256K soak has not yet completed on this
+image.  Until it reports the full duration with zero raw-token, request, and
+non-finite failures, M6 remains open even though the bounded correctness and
+100-cycle gates above pass.
