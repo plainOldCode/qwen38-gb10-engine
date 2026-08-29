@@ -137,6 +137,10 @@ def _stream_disconnect(base_url: str, model: str, messages: list[dict[str, str]]
         "max_tokens": 128,
         "stream": True,
         "enable_thinking": True,
+        "chat_template_kwargs": {
+            "enable_thinking": True,
+            "preserve_thinking": True,
+        },
         "seed": 20260829,
     }).encode("utf-8")
     root = base_url.rstrip("/")

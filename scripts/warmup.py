@@ -41,6 +41,10 @@ def request(base_url: str, model: str, prompt: str, *, api_key: str | None, max_
         "max_tokens": max_tokens,
         "stream": False,
         "enable_thinking": False,
+        "chat_template_kwargs": {
+            "enable_thinking": False,
+            "preserve_thinking": False,
+        },
     }).encode("utf-8")
     req = urllib.request.Request(
         base_url.rstrip("/") + "/chat/completions",

@@ -42,6 +42,10 @@ def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int, thin
         "stream": True,
         "enable_thinking": thinking,
         "preserve_thinking": thinking,
+        "chat_template_kwargs": {
+            "enable_thinking": thinking,
+            "preserve_thinking": thinking,
+        },
         "seed": 20260829,
         "stream_options": {"include_usage": True},
     }).encode("utf-8")

@@ -102,6 +102,10 @@ def _request(base_url: str, model: str, prompt: str, output_tokens: int, api_key
         "stream": True,
         "stream_options": {"include_usage": True},
         "enable_thinking": False,
+        "chat_template_kwargs": {
+            "enable_thinking": False,
+            "preserve_thinking": False,
+        },
         "seed": 20260829,
     }).encode("utf-8")
     request = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=body, method="POST", headers={"Content-Type": "application/json"})

@@ -62,6 +62,10 @@ def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int) -> d
         "stream": False,
         "enable_thinking": True,
         "preserve_thinking": True,
+        "chat_template_kwargs": {
+            "enable_thinking": True,
+            "preserve_thinking": True,
+        },
         "seed": 20260829,
         "tools": [{
             "type": "function",

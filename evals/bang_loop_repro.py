@@ -408,6 +408,15 @@ class OpenAIStreamClient:
             "top_logprobs": 0,
             "enable_thinking": thinking,
             "preserve_thinking": thinking,
+            # Qwen3.8's chat template consumes these switches through the
+            # template kwargs channel.  Keep the top-level fields for
+            # OpenAI-compatible clients, but make the rendered prompt
+            # contract explicit so ``enable_thinking=false`` is not silently
+            # ignored by a provider adapter.
+            "chat_template_kwargs": {
+                "enable_thinking": thinking,
+                "preserve_thinking": thinking,
+            },
             "seed": 20260829,
         }
         if self.raw_token_probe:
