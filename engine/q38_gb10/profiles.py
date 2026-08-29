@@ -347,19 +347,27 @@ def _coerce(raw: Mapping[str, Any], *, profile_dir: Path) -> EngineProfile:
     raw_graph_buckets = values.get("cuda_graph_bs_decode", default_graph_buckets)
     if raw_graph_buckets is None:
         raw_graph_buckets = default_graph_buckets
+    if isinstance(raw_graph_buckets, (str, bytes)):
+        raise ProfileError("cuda_graph_bs_decode must be a sequence of integers")
     try:
-        values["cuda_graph_bs_decode"] = tuple(int(x) for x in raw_graph_buckets)
-    except (TypeError, ValueError) as exc:
-        raise ProfileError("cuda_graph_bs_decode must contain integers") from exc
+        raw_graph_buckets = tuple(raw_graph_buckets)
+    except TypeError as exc:
+        raise ProfileError("cuda_graph_bs_decode must be a sequence of integers") from exc
+    if any(isinstance(value, bool) or not isinstance(value, int) for value in raw_graph_buckets):
+        raise ProfileError("cuda_graph_bs_decode must contain integers")
+    values["cuda_graph_bs_decode"] = raw_graph_buckets
     raw_extra_args = values.get("extra_args", ())
     if raw_extra_args is None:
         raw_extra_args = ()
     if isinstance(raw_extra_args, (str, bytes)):
         raise ProfileError("extra_args must be a sequence of strings")
     try:
-        values["extra_args"] = tuple(str(x) for x in raw_extra_args)
+        raw_extra_args = tuple(raw_extra_args)
     except TypeError as exc:
         raise ProfileError("extra_args must be a sequence of strings") from exc
+    if any(not isinstance(value, str) for value in raw_extra_args):
+        raise ProfileError("extra_args must contain strings")
+    values["extra_args"] = raw_extra_args
     if values.get("metadata") is None:
         values["metadata"] = {}
     values.setdefault("model_path", "/root/.cache/huggingface/hub/models--RadixArk--Qwen3.8-Flash-Next-NVFP4/snapshots/7b719225242aacd3dbd3f9407468c2ee9a9d2594")

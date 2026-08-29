@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 
@@ -61,6 +62,10 @@ def _number(value: Any, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return number if number == number and abs(number) != float("inf") else default
+
+
+def _finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
 def _check(name: str, passed: bool, observed: Any, required: Any) -> dict[str, Any]:
@@ -316,10 +321,10 @@ def evaluate_performance(
         speed_key = reference_speed_key + "_median"
         speed = row.get(speed_key)
         energy = row.get("tokens_per_joule_median")
-        checks.append(_check(f"c{concurrency}-{speed_key}", isinstance(speed, (int, float)) and not isinstance(speed, bool) and float(speed) > reference[reference_speed_key], speed, f">{reference[reference_speed_key]}"))
-        checks.append(_check(f"c{concurrency}-tokens-per-joule", isinstance(energy, (int, float)) and not isinstance(energy, bool) and float(energy) > reference["tokens_per_joule"], energy, f">{reference['tokens_per_joule']}"))
+        checks.append(_check(f"c{concurrency}-{speed_key}", _finite_number(speed) and float(speed) > reference[reference_speed_key], speed, f">{reference[reference_speed_key]}"))
+        checks.append(_check(f"c{concurrency}-tokens-per-joule", _finite_number(energy) and float(energy) > reference["tokens_per_joule"], energy, f">{reference['tokens_per_joule']}"))
         if concurrency == 1:
-            checks.append(_check("hermes-c1-min", isinstance(speed, (int, float)) and not isinstance(speed, bool) and float(speed) >= hermes_c1_min_stream_tok_s, speed, f">={hermes_c1_min_stream_tok_s}"))
+            checks.append(_check("hermes-c1-min", _finite_number(speed) and float(speed) >= hermes_c1_min_stream_tok_s, speed, f">={hermes_c1_min_stream_tok_s}"))
         checks.append(_check(f"c{concurrency}-errors", _integer(row.get("errors_total", 1), default=1) == 0, row.get("errors_total"), 0))
     return {
         "passed": bool(checks) and all(item["passed"] for item in checks),

@@ -126,6 +126,9 @@ class EngineRuntime:
     ) -> None:
         """Record NEXTN acceptance without coupling to SGLang log formats."""
 
+        for name, value in (("accepted_tokens", accepted_tokens), ("drafted_tokens", drafted_tokens)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise StateError(f"{name} must be a finite number")
         accepted = float(accepted_tokens)
         drafted = float(drafted_tokens)
         if accepted < 0 or drafted < 0 or accepted > drafted:
@@ -137,9 +140,13 @@ class EngineRuntime:
         if drafted:
             self.metrics.observe("speculative_acceptance_rate", accepted / drafted)
         if position is not None:
-            self.metrics.observe(f"speculative_acceptance_position_{int(position)}", accepted / drafted if drafted else 0.0)
+            if isinstance(position, bool) or not isinstance(position, int) or position < 0:
+                raise StateError("position must be a non-negative integer")
+            self.metrics.observe(f"speculative_acceptance_position_{position}", accepted / drafted if drafted else 0.0)
         if batch_size is not None:
-            self.metrics.set("speculative_last_batch_size", int(batch_size))
+            if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+                raise StateError("batch_size must be a positive integer")
+            self.metrics.set("speculative_last_batch_size", batch_size)
 
     def record_cache(
         self,

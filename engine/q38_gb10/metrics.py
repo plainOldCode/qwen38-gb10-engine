@@ -19,6 +19,8 @@ class AcceptanceSample:
 
     def __post_init__(self) -> None:
         values = (self.accepted_tokens, self.drafted_tokens, self.acceptance_rate)
+        if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in values):
+            raise ValueError("acceptance samples must be numeric")
         if any(not math.isfinite(float(value)) for value in values):
             raise ValueError("acceptance samples must be finite")
         if self.accepted_tokens < 0 or self.drafted_tokens < 0 or self.accepted_tokens > self.drafted_tokens:
@@ -103,6 +105,8 @@ class Trial:
             ("cache_kv", self.cache_kv_hit_tokens, self.cache_kv_prompt_tokens),
             ("cache_gdn", self.cache_gdn_hit_tokens, self.cache_gdn_prompt_tokens),
         ):
+            if any(isinstance(value, bool) or not isinstance(value, int) for value in (hit, prompt)):
+                raise ValueError(f"{name} hit tokens must be integers")
             if hit < 0 or prompt < 0 or hit > prompt:
                 raise ValueError(f"{name} hit tokens must be within prompt tokens")
 

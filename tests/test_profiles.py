@@ -42,6 +42,25 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ProfileError):
             replace(profile, speculative_attention_mode="invalid").validate()
 
+    def test_profile_loader_rejects_implicitly_coerced_metadata(self):
+        profile = load_profile("a5-production-fp8")
+        with self.assertRaises(ProfileError):
+            # JSON booleans/strings must not become graph bucket integers.
+            replace(profile, cuda_graph_bs_decode=(True,)).validate()
+        with self.assertRaises(ProfileError):
+            # ``_coerce`` is exercised through a temporary JSON profile below.
+            import json
+            import tempfile
+            from pathlib import Path
+
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "a5-production-fp8.json"
+                raw = json.loads((Path(__file__).parents[1] / "profiles" / "a5-production-fp8.json").read_text())
+                raw["cuda_graph_bs_decode"] = ["4"]
+                path.write_text(json.dumps(raw))
+                from engine.q38_gb10.profiles import load_profile as load_from
+                load_from("a5-production-fp8", directory)
+
     def test_nvfp4_is_quarantined_arm(self):
         profile = load_profile("a6-nvfp4-kv-experimental")
         self.assertTrue(profile.is_experimental)

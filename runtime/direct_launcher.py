@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import math
 import os
 import re
 import shlex
@@ -416,6 +417,49 @@ def _assert_no_legacy_collision(options: DirectLaunchOptions) -> None:
         )
 
 
+def _container_running(name: str, *, remote: str | None = None) -> bool:
+    """Return whether a named container is currently running.
+
+    A successful ``docker inspect`` for a stopped container is deliberately
+    not treated as running.  The launcher may remove a stopped container with
+    its own target name before a new launch, but it must never kill a live
+    target implicitly.
+    """
+
+    inspect = ("docker", "inspect", "--format", "{{.State.Running}}", name)
+    if remote:
+        command = (
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            remote,
+            "sh",
+            "-lc",
+            shlex.quote(shlex.join(inspect)),
+        )
+    else:
+        command = inspect
+    completed = _run(command, check=False)
+    return completed.returncode == 0 and completed.stdout.strip().lower() == "true"
+
+
+def _assert_launch_targets_stopped(options: DirectLaunchOptions) -> None:
+    """Refuse to replace a live q38-engine process without an explicit stop."""
+
+    if _container_running(options.head_container):
+        raise EngineError(
+            f"head container {options.head_container!r} is already running; "
+            "run q38-engine stop explicitly before relaunching"
+        )
+    if _container_running(options.worker_container, remote=options.worker_ssh):
+        raise EngineError(
+            f"worker container {options.worker_container!r} is already running on "
+            f"{options.worker_ssh}; run q38-engine stop explicitly before relaunching"
+        )
+
+
 def _http_ready(url: str, *, api_key: str | None, timeout: float = 2.0) -> bool:
     """Return true only for a successful, finite readiness response."""
 
@@ -432,7 +476,12 @@ def _http_ready(url: str, *, api_key: str | None, timeout: float = 2.0) -> bool:
 def _wait_for_ready(options: DirectLaunchOptions, *, timeout_s: float = 900.0) -> None:
     """Wait for both ranks and the API health/models contract after launch."""
 
-    if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool) or timeout_s <= 0:
+    if (
+        not isinstance(timeout_s, (int, float))
+        or isinstance(timeout_s, bool)
+        or not math.isfinite(float(timeout_s))
+        or timeout_s <= 0
+    ):
         raise EngineError("ready timeout must be a positive number")
     endpoint_host = options.host
     if endpoint_host in {"0.0.0.0", "::", "[::]"}:
@@ -490,21 +539,15 @@ def status_direct() -> dict[str, Any]:
         options = DirectLaunchOptions(**state["options"])
     except (KeyError, TypeError, ValueError) as exc:
         return {"status": "invalid-state", "error": str(exc)}
-    local = _run(("docker", "inspect", options.head_container), check=False)
-    remote_command = (
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", options.worker_ssh,
-        "sh", "-lc", shlex.join(("docker", "inspect", options.worker_container)),
-    )
-    remote = _run(remote_command, check=False)
+    head_running = _container_running(options.head_container)
+    worker_running = _container_running(options.worker_container, remote=options.worker_ssh)
     return {
-        "status": "running" if local.returncode == 0 and remote.returncode == 0 else "degraded",
+        "status": "running" if head_running and worker_running else "degraded",
         "profile": state.get("profile", {}).get("name") if isinstance(state.get("profile"), dict) else state.get("profile"),
         "head_container": options.head_container,
         "worker_container": options.worker_container,
-        "head_reachable": local.returncode == 0,
-        "worker_reachable": remote.returncode == 0,
-        "head_error": local.stderr[-500:] if local.returncode else None,
-        "worker_error": remote.stderr[-500:] if remote.returncode else None,
+        "head_reachable": head_running,
+        "worker_reachable": worker_running,
     }
 
 
@@ -563,6 +606,7 @@ def start_direct(
             f"worker image is not present: {profile_image(plan)}; run runtime/sync_image.sh first"
         )
     _assert_no_legacy_collision(options)
+    _assert_launch_targets_stopped(options)
     nccl_path = Path(options.head_nccl_dir) / NCCL_SO_NAME
     if not nccl_path.is_file():
         raise EngineError(f"required head NCCL runtime is missing: {nccl_path}")

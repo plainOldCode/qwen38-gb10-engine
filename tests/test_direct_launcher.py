@@ -11,6 +11,7 @@ from engine.q38_gb10.errors import EngineError
 from runtime.direct_launcher import (
     DirectLaunchOptions,
     _assert_no_legacy_collision,
+    _assert_launch_targets_stopped,
     _wait_for_ready,
     build_direct_plan,
     status_direct,
@@ -128,6 +129,14 @@ class DirectLauncherTests(unittest.TestCase):
         options = DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen").resolved()
         with self.assertRaises(EngineError):
             _wait_for_ready(options, timeout_s=0)
+        with self.assertRaises(EngineError):
+            _wait_for_ready(options, timeout_s=float("inf"))
+
+    def test_running_target_container_fails_closed(self):
+        options = DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen").resolved()
+        with patch("runtime.direct_launcher._container_running", side_effect=[True, False]):
+            with self.assertRaises(EngineError):
+                _assert_launch_targets_stopped(options)
 
 
 if __name__ == "__main__":

@@ -60,6 +60,15 @@ class GraphMetadata:
         }
 
     def validate(self) -> "GraphMetadata":
+        integer_fields = {
+            "capture_bucket": self.capture_bucket,
+            "live_batch_size": self.live_batch_size,
+            "metadata_version": self.metadata_version,
+            "state_epoch": self.state_epoch,
+            "sentinel": self.sentinel,
+        }
+        if any(isinstance(value, bool) or not isinstance(value, int) for value in integer_fields.values()):
+            raise GraphMetadataMismatch("graph header and sentinel fields must be integers")
         if self.capture_bucket < 1:
             raise GraphMetadataMismatch("capture bucket must be positive")
         if self.live_batch_size < 0 or self.live_batch_size > self.capture_bucket:
@@ -70,6 +79,18 @@ class GraphMetadata:
             raise GraphMetadataMismatch("request_slots must be padded to capture bucket")
         if self.qsa_cu_seqlens and len(self.qsa_cu_seqlens) != self.capture_bucket + 1:
             raise GraphMetadataMismatch("qsa_cu_seqlens must be padded to capture bucket + 1 boundaries")
+        for name in (
+            "request_slots",
+            "qsa_cu_seqlens",
+            "positions",
+            "kv_row_ids",
+            "mamba_slots",
+            "draft_positions",
+            "target_commit_lengths",
+        ):
+            values = getattr(self, name)
+            if any(isinstance(value, bool) or not isinstance(value, int) for value in values):
+                raise GraphMetadataMismatch(f"{name} must contain only integers")
         for name in (
             "positions",
             "kv_row_ids",
@@ -115,15 +136,33 @@ class GraphMetadataStore:
         self._fallbacks = 0
 
     @staticmethod
-    def _pad(values: Iterable[int], bucket: int, sentinel: int) -> tuple[int, ...]:
-        data = tuple(int(value) for value in values)
+    def _materialize(values: Iterable[int], *, name: str) -> tuple[int, ...]:
+        try:
+            data = tuple(values)
+        except TypeError as exc:
+            raise GraphMetadataMismatch(f"{name} metadata must be iterable") from exc
+        if any(isinstance(value, bool) or not isinstance(value, int) for value in data):
+            raise GraphMetadataMismatch(f"{name} metadata must contain only integers")
+        return data
+
+    @classmethod
+    def _pad(cls, values: Iterable[int], bucket: int, sentinel: int, *, name: str = "metadata") -> tuple[int, ...]:
+        if isinstance(bucket, bool) or not isinstance(bucket, int) or bucket < 1:
+            raise GraphMetadataMismatch("capture bucket must be a positive integer")
+        if isinstance(sentinel, bool) or not isinstance(sentinel, int):
+            raise GraphMetadataMismatch("metadata sentinel must be an integer")
+        data = cls._materialize(values, name=name)
         if len(data) > bucket:
             raise GraphMetadataMismatch("metadata payload is larger than capture bucket")
         return data + (sentinel,) * (bucket - len(data))
 
-    @staticmethod
-    def _pad_boundaries(values: Iterable[int], bucket: int, sentinel: int) -> tuple[int, ...]:
-        data = tuple(int(value) for value in values)
+    @classmethod
+    def _pad_boundaries(cls, values: Iterable[int], bucket: int, sentinel: int) -> tuple[int, ...]:
+        if isinstance(bucket, bool) or not isinstance(bucket, int) or bucket < 1:
+            raise GraphMetadataMismatch("capture bucket must be a positive integer")
+        if isinstance(sentinel, bool) or not isinstance(sentinel, int):
+            raise GraphMetadataMismatch("metadata sentinel must be an integer")
+        data = cls._materialize(values, name="QSA boundary")
         if len(data) > bucket + 1:
             raise GraphMetadataMismatch("QSA boundary metadata is larger than capture bucket + 1")
         return data + (sentinel,) * (bucket + 1 - len(data))
@@ -149,13 +188,16 @@ class GraphMetadataStore:
             # caller observing a partially advanced epoch.
             next_version = self._version + 1
             fields = {
-                "request_slots": tuple(int(value) for value in request_slots),
-                "qsa_cu_seqlens": tuple(int(value) for value in qsa_cu_seqlens),
-                "positions": tuple(int(value) for value in positions),
-                "kv_row_ids": tuple(int(value) for value in kv_row_ids),
-                "mamba_slots": tuple(int(value) for value in mamba_slots),
-                "draft_positions": tuple(int(value) for value in draft_positions),
-                "target_commit_lengths": tuple(int(value) for value in target_commit_lengths),
+                name: self._materialize(values, name=name)
+                for name, values in {
+                    "request_slots": request_slots,
+                    "qsa_cu_seqlens": qsa_cu_seqlens,
+                    "positions": positions,
+                    "kv_row_ids": kv_row_ids,
+                    "mamba_slots": mamba_slots,
+                    "draft_positions": draft_positions,
+                    "target_commit_lengths": target_commit_lengths,
+                }.items()
             }
             metadata = GraphMetadata(
                 capture_bucket=capture_bucket,

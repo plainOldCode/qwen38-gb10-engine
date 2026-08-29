@@ -53,6 +53,28 @@ class GateTests(unittest.TestCase):
         report["summary"]["6"]["aggregate_tok_s_median"] = 177.3
         self.assertFalse(evaluate_performance(report)["passed"])
 
+    def test_performance_rejects_nonfinite_summary_values(self):
+        report = {
+            "protocol": {
+                "clock_mhz": 2000,
+                "thinking": False,
+                "input_tokens": 256,
+                "output_tokens": 128,
+                "power_scope": "head+worker",
+            },
+            "prompt": {"token_count": 256, "token_count_exact": True},
+            "hardware_preflight": {"passed": True},
+            "provider_metrics": {"observed": True, "errors": [], "nonfinite_numeric_values": 0},
+            "nonfinite_numeric_values": 0,
+            "trials": [{"concurrency": value, "token_count_exact": True} for value in (1, 2, 4, 6)],
+            "summary": {
+                "1": {"stream_tok_s_median": float("inf"), "tokens_per_joule_median": 2, "errors_total": 0},
+                "4": {"aggregate_tok_s_median": 150, "tokens_per_joule_median": 3, "errors_total": 0},
+                "6": {"aggregate_tok_s_median": 180, "tokens_per_joule_median": 4, "errors_total": 0},
+            },
+        }
+        self.assertFalse(evaluate_performance(report)["passed"])
+
     def test_correctness_requires_all_paired_contracts(self):
         lifecycle = {
             "results": [

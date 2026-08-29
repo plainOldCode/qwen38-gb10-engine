@@ -62,6 +62,17 @@ class QSAContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_qsa_layout(context_length=129, kv_format="int4")
 
+    def test_layout_and_metadata_do_not_coerce_booleans_or_floats(self):
+        with self.assertRaises(ValueError):
+            validate_qsa_layout(context_length=True)
+        with self.assertRaises(ValueError):
+            validate_qsa_metadata(
+                cu_seqlens=[0, 1],
+                seq_lens=[1],
+                selected_indices=[[1.0]],
+                kv_rows=2,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

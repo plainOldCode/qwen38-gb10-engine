@@ -53,6 +53,13 @@ class GraphTests(unittest.TestCase):
         with self.assertRaises(GraphMetadataMismatch):
             store.publish(capture_bucket=2, live_batch_size=1, state_epoch=1, qsa_cu_seqlens=[-1, 1])
 
+    def test_integer_metadata_is_not_implicitly_coerced(self):
+        store = GraphMetadataStore()
+        with self.assertRaises(GraphMetadataMismatch):
+            store.publish(capture_bucket=2, live_batch_size=1, state_epoch=1, request_slots=[True])
+        with self.assertRaises(GraphMetadataMismatch):
+            store.publish(capture_bucket=2, live_batch_size=1, state_epoch=1, positions=[1.5])
+
 
 if __name__ == "__main__":
     unittest.main()
