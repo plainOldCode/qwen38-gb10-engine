@@ -1,0 +1,51 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+.secrets/
+*.pem
+*.key
+id_*
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Runtime and compiler caches
+.cache/
+.patch-build/
+triton-cache/
+tilelang-cache/
+flashinfer-cache/
+b12x-cute-cache/
+vendor/cache/
+
+# Models and large runtime payloads
+models/
+checkpoints/
+*.safetensors
+*.gguf
+
+# Logs, profiler traces, and raw artifacts
+*.log
+nohup.out
+artifacts/raw/
+results/raw/
+*.nsys-rep
+*.ncu-rep
+*.sqlite
+
+# Editor and operating-system files
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
