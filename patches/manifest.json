@@ -220,8 +220,8 @@
       "expected_sha256": "3edcf41aefc3ae65df8ad616b1e03720fce2fdd8f9e4fed85d9d51f347c7e0f6",
       "post_sha256": "83a887a2c57ffd6ae78c18d2b7cfbb7e21aa19c56deefe62b06fd7b16a894455",
       "anchors": [
-        "def sparse_gqa_fwd_interface_triton",
-        "def sparse_gqa_fwd_interface_triton_ck",
+        "def _sparse_gqa_prefill",
+        "def _sparse_gqa_chunk_prefill",
         "output = accumulator / normalizer[:, None]"
       ],
       "marker": "q38-engine:qsa-prefill-finite",

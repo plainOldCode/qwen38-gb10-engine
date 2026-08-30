@@ -160,11 +160,11 @@ class PatchTests(unittest.TestCase):
         before_chunk, after_chunk = QSA_PREFILL_REPLACEMENTS[1]
         original = (
             "@triton.jit\n"
-            "def sparse_gqa_fwd_interface_triton():\n"
+            "def _sparse_gqa_prefill():\n"
             "    normalizer = tl.zeros([BLOCK_M], tl.float32)\n"
             + before_dense
             + "@triton.jit\n"
-            "def sparse_gqa_fwd_interface_triton_ck():\n"
+            "def _sparse_gqa_chunk_prefill():\n"
             "    normalizer = tl.zeros([BLOCK_M], tl.float32)\n"
             + before_chunk
         )
@@ -188,8 +188,8 @@ class PatchTests(unittest.TestCase):
                 expected_sha256=hashlib.sha256(original.encode()).hexdigest(),
                 post_sha256=hashlib.sha256(updated.encode()).hexdigest(),
                 anchors=(
-                    "def sparse_gqa_fwd_interface_triton",
-                    "def sparse_gqa_fwd_interface_triton_ck",
+                    "def _sparse_gqa_prefill",
+                    "def _sparse_gqa_chunk_prefill",
                     "output = accumulator / normalizer[:, None]",
                 ),
                 marker="q38-engine:qsa-prefill-finite",
