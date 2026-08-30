@@ -1120,3 +1120,24 @@ values. These results make target CUDA Graph replay/state the strongest
 current trigger, not a proven single-kernel root cause. The complete A2/A1
 comparison and artifacts are in
 `results/2026-08-31-v11-a8-a0-long-context-isolation.md`; M6 remains open.
+
+## 2026-08-31 scheduler-guard-v12 graph-audit instrumentation
+
+The graph-forensics slice is now included in
+`qwen38-gb10-engine:scheduler-guard-v12`
+(`sha256:7515419348c7ecd0f2d14dceccae87b928c64707953673dbcbf0af7e4d0032ce`).
+The immutable image ID is identical on head and worker. The opt-in
+`SGLANG_LOG_DECODE_GRAPH_KEY=1` setting is propagated to both ranks, and
+`scripts/graph_audit.py` parses replay keys, worker/mode/raw batch metadata,
+legacy decode-batch graph state, sampler NaNs, and Q38 raw-token canaries.
+Missing replay keys are reported as `unobservable`; a NaN or canary is a
+failure, and a correlated replay record is explicitly treated as an upstream
+handoff signal rather than proof of a particular kernel root cause.
+
+The v12 A1 graph-free/NEXTN-eager service is healthy with native `262144`
+context and FP8 KV. Both containers have the logging switch and audit utility;
+thinking stream and structured tool-call smokes pass with exact tool output,
+no non-finite values, and no repeated raw token zero. These are startup/API
+and instrumentation checks only: A1 intentionally does not exercise target
+CUDA-Graph replay, so the native-256K M6 soak and M7 throughput/tokens-per-joule
+gates remain open.
