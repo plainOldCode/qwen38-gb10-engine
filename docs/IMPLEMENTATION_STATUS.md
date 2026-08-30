@@ -446,6 +446,13 @@ The rebuilt A7 candidate subsequently completed the long correctness probes:
   decode), with no non-finite values.  The artifact is
   `/tmp/q38-evidence-v3/graph-mamba-reset-qsa-parity/qsa-parity.json`.
 
+The paired hardware checks for the active q38 containers also pass: both
+Sparks report the intentional current SM clock below 2000 MHz, CX7 MTU 9000,
+and NCCL runtime 2.30.7 with identical SHA-256.  The NCCL report is
+`/tmp/q38-evidence-v3/graph-mamba-reset-a7-hardware/nccl-q38.json`; the
+reporter now defaults to the repository-owned `q38-engine-head/worker` names
+instead of the exited legacy recipe containers.
+
 The A7 graph-state fix therefore clears the observed `!!!!` reproducer under
 both the tracking boundary and 100-cycle graph replay workload, and the
 optimized kernels match the local torch reference for the current fixture.

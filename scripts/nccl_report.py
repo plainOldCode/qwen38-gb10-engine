@@ -116,8 +116,11 @@ def main() -> int:
     parser.add_argument("--worker-container", action="append", default=[])
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    head_containers = args.head_container or [os.environ.get("Q38_HEAD_CONTAINER", "qwen38-flash-next-head")]
-    worker_containers = args.worker_container or [os.environ.get("Q38_WORKER_CONTAINER", "qwen38-flash-next-worker")]
+    # The downstream engine owns the q38-* names.  Keep the container names
+    # overridable for historical recipes, but do not silently inspect an
+    # exited legacy container when the new engine is the active deployment.
+    head_containers = args.head_container or [os.environ.get("Q38_HEAD_CONTAINER", "q38-engine-head")]
+    worker_containers = args.worker_container or [os.environ.get("Q38_WORKER_CONTAINER", "q38-engine-worker")]
     document: dict[str, Any] = {
         "schema": 1,
         "captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
