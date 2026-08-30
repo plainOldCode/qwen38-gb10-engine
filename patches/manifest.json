@@ -195,6 +195,23 @@
       "reason": "Commit target-verified lineage only after the raw-token guard and request buffer append, avoiding pre-append length races while preserving exact accepted-token ownership.",
       "profiles": ["a1-nextn-eager", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
       "rollback": "Use the previous immutable image; unset Q38_STATE_HOOKS only for an explicitly documented forensic comparison."
+    },
+    {
+      "id": "012-q38-stable-mamba-state-slot",
+      "kind": "replace",
+      "target": "python/sglang/srt/layers/attention/hybrid_linear_attn_backend.py",
+      "expected_sha256": "98b6bc8a2c6b2dd6238c83f03482d52a8b35009372b980290df3328638f5c30c",
+      "post_sha256": "8918212f732fae6ef96091c90b52e5482029138ad96c9b21258c98db9940bbde",
+      "anchors": [
+        "def update_mamba_state_after_mtp_verify(",
+        "req_pool_indices",
+        "request_number",
+        "get_speculative_mamba2_params_all_layers"
+      ],
+      "marker": "q38-engine:stable-mamba-state-slot",
+      "reason": "Rebind MTP verify commits to the request slots captured by that result instead of mutable overlap forward metadata, preventing stale GDN state writes after batch compaction.",
+      "profiles": ["a1-nextn-eager", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
+      "rollback": "Use the previous immutable image; this patch is disabled by selecting the pinned vendor image."
     }
   ]
 }

@@ -31,6 +31,7 @@ QSA_VARLEN_TARGET = "python/sglang/srt/layers/attention/qsa/sm121_varlen.py"
 DRAFT_WORKER_TARGET = "python/sglang/srt/speculative/eagle_worker_v2.py"
 EAGLE_UTILS_TARGET = "python/sglang/srt/speculative/eagle_utils.py"
 EAGLE_COMMON_TARGET = "python/sglang/srt/speculative/eagle_worker_common.py"
+HYBRID_LINEAR_TARGET = "python/sglang/srt/layers/attention/hybrid_linear_attn_backend.py"
 
 # Patch 011 layers a post-append target commit on the same source file as
 # patch 003.  The manifest records the final (003+011) digest; this is the
@@ -446,6 +447,70 @@ EAGLE_COMMON_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+HYBRID_LINEAR_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        """        \"\"\"Update mamba states after MTP verify via a fused gather-scatter kernel.
+
+        ``req_pool_indices`` serves implementations that must re-derive the state
+        slot ids instead of reusing this step's ``forward_metadata``; the scatter
+        below reads the metadata it just planned.
+        \"\"\"
+        del req_pool_indices
+        request_number = last_correct_step_indices.shape[0]
+
+        # `mamba_track_indices` is VIRTUAL; the scatter writes physical views.
+        if mamba_track_indices is not None:
+            mamba_track_indices = self.linear_attn_backend._translate_mamba_indices(
+                mamba_track_indices
+            )
+
+        state_indices_tensor = (
+            self.linear_attn_backend.forward_metadata.mamba_cache_indices[
+                :request_number
+            ]
+        )
+
+        req_pool = self.linear_attn_backend.req_to_token_pool
+""",
+        """        \"\"\"Update mamba states after MTP verify via a fused gather-scatter kernel.
+
+        The verify result may be committed after overlap scheduling has already
+        planned another batch.  ``forward_metadata`` is mutable shared state, so
+        it cannot own the result's Mamba slots; ``req_pool_indices`` is the stable
+        request identity captured with this verify batch.
+        \"\"\"
+        request_number = last_correct_step_indices.shape[0]
+        if req_pool_indices is None:
+            raise RuntimeError(
+                "Q38 MTP state commit requires stable req_pool_indices"
+            )
+        if req_pool_indices.shape[0] < request_number:
+            raise RuntimeError(
+                "Q38 MTP state commit received fewer request slots than results"
+            )
+
+        # `mamba_track_indices` is VIRTUAL; the scatter writes physical views.
+        if mamba_track_indices is not None:
+            mamba_track_indices = self.linear_attn_backend._translate_mamba_indices(
+                mamba_track_indices
+            )
+
+        # q38-engine:stable-mamba-state-slot
+        # Re-derive from the verify request IDs, then translate virtual IDs once.
+        # Never read forward_metadata here: overlap may have replaced it with a
+        # newer batch between the verify launch and this result-copy callback.
+        req_pool = self.linear_attn_backend.req_to_token_pool
+        state_indices_tensor = req_pool.get_mamba_indices(
+            req_pool_indices[:request_number]
+        )
+        state_indices_tensor = self.linear_attn_backend._translate_mamba_indices(
+            state_indices_tensor
+        )
+""",
+    ),
+)
+
+
 SPECULATIVE_TARGET_COMMIT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     (
         "from runtime.sglang_adapter import (\n"
@@ -494,6 +559,7 @@ def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
         ("009-q38-target-verify-graph-toggle", EAGLE_UTILS_TARGET, EAGLE_UTILS_REPLACEMENTS),
         ("010-q38-speculative-state-hooks", EAGLE_COMMON_TARGET, EAGLE_COMMON_REPLACEMENTS),
         ("011-q38-speculative-target-commit", TARGET, SPECULATIVE_TARGET_COMMIT_REPLACEMENTS),
+        ("012-q38-stable-mamba-state-slot", HYBRID_LINEAR_TARGET, HYBRID_LINEAR_REPLACEMENTS),
     )
     results: list[dict[str, object]] = []
     for patch_id, target, replacements in patch_plan:

@@ -13,6 +13,7 @@ from patches.apply_runtime import (
     EAGLE_UTILS_REPLACEMENTS,
     EAGLE_COMMON_REPLACEMENTS,
     SPECULATIVE_TARGET_COMMIT_REPLACEMENTS,
+    HYBRID_LINEAR_REPLACEMENTS,
     GRAPH_BUFFER_REPLACEMENTS,
     MAMBA_RADIX_REPLACEMENTS,
     QSA_VARLEN_REPLACEMENTS,
@@ -198,6 +199,44 @@ class PatchTests(unittest.TestCase):
             updated = updated.replace(before, after, 1)
         self.assertIn("q38-engine:speculative-target-commit", updated)
         self.assertIn("output_already_appended=True", updated)
+
+    def test_mtp_commit_rebinds_state_slots_to_verify_request_ids(self):
+        before, after = HYBRID_LINEAR_REPLACEMENTS[0]
+        original = "def update_mamba_state_after_mtp_verify():\n" + before
+        updated = original.replace(before, after, 1)
+        self.assertIn("q38-engine:stable-mamba-state-slot", updated)
+        self.assertIn("req_pool.get_mamba_indices(", updated)
+        self.assertIn("req_pool_indices[:request_number]", updated)
+        self.assertIn("_translate_mamba_indices", updated)
+        self.assertNotIn("del req_pool_indices", updated)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "hybrid_linear_attn_backend.py"
+            target.write_text(original, encoding="utf-8")
+            spec = PatchSpec(
+                patch_id="012-test-stable-mamba-state-slot",
+                kind="replace",
+                target=target.name,
+                expected_sha256=hashlib.sha256(original.encode()).hexdigest(),
+                post_sha256=hashlib.sha256(updated.encode()).hexdigest(),
+                anchors=(
+                    "def update_mamba_state_after_mtp_verify(",
+                    "del req_pool_indices",
+                    "forward_metadata.mamba_cache_indices",
+                ),
+                marker="q38-engine:stable-mamba-state-slot",
+                reason="unit test",
+                profiles=("a4-nextn-radix-eager",),
+                rollback="restore fixture",
+            )
+            result = apply_text_replacements(
+                spec, root, replacements=HYBRID_LINEAR_REPLACEMENTS
+            )
+            self.assertEqual(result["status"], "applied")
+            self.assertEqual(
+                hashlib.sha256(target.read_bytes()).hexdigest(), spec.post_sha256
+            )
 
 
 if __name__ == "__main__":
