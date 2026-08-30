@@ -1,7 +1,7 @@
 # Qwen3.8 GB10 Engine Plan
 
 Status: implementation in progress (control-plane, integration hooks, harness, and evidence tooling; live release gates open)
-Last updated: 2026-08-30
+Last updated: 2026-08-31
 Initial target: Qwen3.8-Flash-Next on 2 x DGX Spark (GB10 / SM121), TP=2
 
 ## 1. Mission
@@ -99,6 +99,19 @@ suites now pass after rebuild, validating this patch against the observed
 reproducer.  It is not yet a blanket SGLang root-cause claim: the full graph
 grow/shrink matrix, native-256K soak, and upstream regression fixture remain
 required before proposing the generic fix upstream.
+
+The v7 100-cycle run then isolated a second, narrower overlap boundary. At
+cycle 9 the target verify path logged non-finite logits and the raw-token
+canary stopped a repeated ID-0 stream. The pinned
+`HybridLinearAttnBackend.update_mamba_state_after_mtp_verify()` accepted the
+verify batch's `req_pool_indices` but discarded them and read mutable
+`forward_metadata.mamba_cache_indices`, which can describe a newer compacted
+batch by result-copy time. Q38 patch 012 re-derives the Mamba slots from the
+captured request IDs and translates virtual IDs once, failing closed when the
+identity vector is absent or undersized. The v8 A4 image passed the same
+100-cycle BANG with radix reuse enabled; this strongly validates the candidate
+against the observed recurrence but still requires the native soak and
+upstream slot-level regression before it is considered a generic SGLang fix.
 
 ### 3.3 DeepSeek design lessons to reuse
 
