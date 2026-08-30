@@ -719,3 +719,10 @@ optional local Transformers tokenizer (`token_count_exact=false`); the values
 are therefore a recovery diagnostic, not an M7 comparison.  They also remain
 below the recorded DeepSeek C6 reference, so the A4 fallback does not close
 M7.
+
+The final fail-closed audit combining the exact 100-cycle BANG evidence,
+lifecycle bundle, native-256K soak, paired provenance, and DeepSeek comparison
+is `/tmp/q38-evidence-v3/graph-isolation-v2-release-gate-audit/release-gate.json`.
+It correctly reports `passed=false`: lifecycle has skipped destructive cases,
+the soak ended after 1,899.44 seconds with four errors, and the performance
+checks do not exceed the DeepSeek references. No release claim is made.
