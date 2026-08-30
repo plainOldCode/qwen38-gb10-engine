@@ -21,7 +21,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 # Running ``python evals/bang_loop_repro.py`` must work without requiring the
 # caller to pre-set PYTHONPATH (the container entrypoint uses this form).
@@ -33,6 +33,17 @@ from engine.q38_gb10.evidence import Metrics, nonfinite_paths, observation_paylo
 
 
 DEFAULT_MODEL = os.environ.get("Q38_SERVED_MODEL_NAME", "Qwen3.8-Flash-Next-NVFP4")
+# SGLang's native context gate is an input-plus-generation budget.  Keep the
+# value here rather than duplicating it in each workload so an exact-token
+# harness cannot accidentally manufacture an input that the server must
+# reject before the model is exercised.
+NATIVE_CONTEXT_LENGTH = 262_144
+# The body is fitted once (cycle 0) and reused for every cycle.  Leave room for
+# the fixed-width cycle/member suffix and tokenizer boundary effects when a
+# later cycle is rendered.  This is deliberately small relative to the native
+# gate, but makes the upper-bound contract fail closed instead of relying on a
+# coincidental tokenization of the cycle marker.
+PROMPT_TOKEN_SAFETY_MARGIN = 1_024
 TOOL = {
     "type": "function",
     "function": {
@@ -75,6 +86,9 @@ class Workload:
                 tail_record="component=fresh; status=staggered; owner=bang-001; version=2026-08-29\n",
                 context_target=self.context_target,
                 fresh_tail_target=self.fresh_tail_target,
+                thinking=self.thinking,
+                tools=self.tools,
+                output_tokens=self.output_tokens,
             )
             if fresh and self.fresh_tail_target > 0:
                 body = fresh_body
@@ -95,7 +109,11 @@ class Workload:
         # ``body`` is fitted with the local tokenizer above when available;
         # hosts without the optional model dependencies retain the documented
         # four-character estimate and mark the manifest non-exact.
-        suffix = f"\ncycle={cycle}; member={'fresh' if fresh else 'cached'}; answer with READY."
+        # Keep the marker width stable across cycles.  The exact fitter uses
+        # cycle 0 and reserves a safety margin, while fixed-width digits make
+        # later renders comparable instead of occasionally adding a token at a
+        # decimal-length boundary.
+        suffix = f"\ncycle={cycle:08d}; member={'fresh' if fresh else 'cached'}; answer with READY."
         return seed + body + suffix
 
     def messages(self, *, cycle: int, fresh: bool = False) -> list[dict[str, str]]:
@@ -120,23 +138,34 @@ LIFECYCLE_VARIANTS = (
 
 
 _TOKENIZER_CACHE: dict[str, Any] = {}
-_EXACT_WORKLOAD_CACHE: dict[tuple[str, int, int], tuple[str, str]] = {}
+_EXACT_WORKLOAD_CACHE: dict[tuple[str, int, int, bool, bool, int], tuple[str, str]] = {}
 
 
-def _fit_repeated_unit(*, prefix: str, unit: str, suffix: str, target_tokens: int) -> str | None:
+def _fit_repeated_unit(
+    *,
+    prefix: str,
+    unit: str,
+    suffix: str,
+    target_tokens: int,
+    count_candidate: Callable[[str], tuple[int, bool]] | None = None,
+) -> str | None:
     """Fit a deterministic repeated record to a tokenizer target.
 
     ``Workload`` used a four-character estimate before the runtime image was
     available.  Qwen's release-note record is denser than that estimate, so a
     132K request accidentally became ~197K tokens.  When the optional local
-    tokenizer is present, choose the smallest repeated-unit count at or above
-    the requested budget with a bounded binary search.  Returning ``None``
-    cleanly selects the original estimate on developer/CI hosts.
+    tokenizer is present, choose the largest repeated-unit count that stays at
+    or below the requested budget with a bounded binary search.  The caller may
+    provide a rendered-chat-template counter; this is required for Qwen tool
+    and thinking requests because the server counts the framed prompt, not the
+    raw user content.  Returning ``None`` cleanly selects the original estimate
+    on developer/CI hosts.
     """
 
     if target_tokens < 1 or not unit or not os.environ.get("Q38_TOKENIZER_PATH"):
         return None
-    base_count, exact = _token_count(prefix + suffix)
+    counter = count_candidate or _token_count
+    base_count, exact = counter(prefix + suffix)
     if not exact:
         return None
     if base_count >= target_tokens:
@@ -145,7 +174,7 @@ def _fit_repeated_unit(*, prefix: str, unit: str, suffix: str, target_tokens: in
 
     def count_for(units: int) -> int:
         if units not in counts:
-            count, available = _token_count(prefix + (unit * units) + suffix)
+            count, available = counter(prefix + (unit * units) + suffix)
             if not available:
                 raise RuntimeError("configured tokenizer became unavailable while fitting workload")
             counts[units] = count
@@ -163,39 +192,122 @@ def _fit_repeated_unit(*, prefix: str, unit: str, suffix: str, target_tokens: in
     while count_for(high) < target_tokens and high < target_tokens * 16 + 1024:
         high *= 2
     low = 0
+    best_at_or_below = 0
     while low <= high:
         middle = (low + high) // 2
-        if count_for(middle) < target_tokens:
+        if count_for(middle) <= target_tokens:
+            best_at_or_below = middle
             low = middle + 1
         else:
             high = middle - 1
-    first_at_or_above = low
-    # A repeated record advances in fairly large token increments.  A small
-    # neighbourhood is enough to select the closest at-or-above count while
-    # avoiding dozens of full 132K-token re-encodes.
-    candidates = range(max(0, first_at_or_above - 8), first_at_or_above + 9)
-    at_or_above = [(count_for(units) - target_tokens, units) for units in candidates if count_for(units) >= target_tokens]
-    if at_or_above:
-        best_units = min(at_or_above)[1]
-    else:
-        best_units = max(candidates, key=lambda units: count_for(units))
-    return unit * best_units
+    return unit * best_at_or_below
 
 
-def _exact_workload_bodies(*, seed: str, record: str, tail_record: str, context_target: int, fresh_tail_target: int) -> tuple[str, str]:
+def _tokenizer_for_path(model_path: str) -> Any | None:
+    """Load and cache the exact local tokenizer used by the serving image."""
+
+    if not model_path:
+        return None
+    tokenizer = _TOKENIZER_CACHE.get(model_path)
+    if tokenizer is not None:
+        return tokenizer
+    try:
+        from transformers import AutoTokenizer  # type: ignore
+
+        tokenizer = AutoTokenizer.from_pretrained(
+            model_path,
+            local_files_only=True,
+            trust_remote_code=True,
+        )
+    except Exception:
+        return None
+    _TOKENIZER_CACHE[model_path] = tokenizer
+    return tokenizer
+
+
+def _rendered_prompt_token_count(
+    user_content: str,
+    *,
+    thinking: bool,
+    tools: bool,
+) -> tuple[int, bool]:
+    """Count the prompt exactly as SGLang's OpenAI adapter does.
+
+    SGLang renders Qwen's template first and then calls ``encode`` with
+    ``add_special_tokens=False``.  Counting only ``user_content`` can look
+    exact while still exceeding ``max_model_len`` once the system/tool frame
+    and generation prompt are added.  Keep this helper deliberately aligned
+    with ``serving_chat._process_messages`` and the request payload assembled
+    by :class:`OpenAIStreamClient`.
+    """
+
+    model_path = os.environ.get("Q38_TOKENIZER_PATH", "")
+    tokenizer = _tokenizer_for_path(model_path)
+    if tokenizer is None:
+        return max(1, len(user_content) // 4), False
+    messages = [
+        {"role": "system", "content": "You are a correctness test client."},
+        {"role": "user", "content": user_content},
+    ]
+    kwargs: dict[str, Any] = {
+        "tokenize": False,
+        "add_generation_prompt": True,
+        "enable_thinking": thinking,
+        "preserve_thinking": thinking,
+    }
+    if tools:
+        kwargs["tools"] = [TOOL]
+    try:
+        rendered = tokenizer.apply_chat_template(messages, **kwargs)
+        if not isinstance(rendered, str):
+            return max(1, len(user_content) // 4), False
+        # Match SGLang's explicit render-then-encode path.  In particular, do
+        # not let the tokenizer add a second BOS token around the template.
+        return _encoded_token_count(tokenizer, rendered), True
+    except Exception:
+        # Optional tokenizer dependencies/files may be incomplete on a host
+        # used only for dry-run manifests.  Preserve the documented estimate
+        # and let the correctness gate remain closed via ``exact=False``.
+        return max(1, len(user_content) // 4), False
+
+
+def _exact_workload_bodies(
+    *,
+    seed: str,
+    record: str,
+    tail_record: str,
+    context_target: int,
+    fresh_tail_target: int,
+    thinking: bool,
+    tools: bool,
+    output_tokens: int,
+) -> tuple[str, str]:
     """Return cached/fresh bodies sized to the requested token budgets."""
 
     tokenizer_path = os.environ.get("Q38_TOKENIZER_PATH", "")
-    key = (tokenizer_path, context_target, fresh_tail_target)
+    key = (tokenizer_path, context_target, fresh_tail_target, thinking, tools, output_tokens)
     cached = _EXACT_WORKLOAD_CACHE.get(key)
     if cached is not None:
         return cached
-    cached_suffix = "\ncycle=0; member=cached; answer with READY."
+    # ``max_model_len`` covers prompt plus the requested completion.  Keep a
+    # bounded safety margin because this helper is fitted with cycle 0's
+    # suffix and reused for later cycle markers.
+    max_prompt_tokens = max(
+        1,
+        NATIVE_CONTEXT_LENGTH - max(0, int(output_tokens)) - PROMPT_TOKEN_SAFETY_MARGIN,
+    )
+    count_rendered = lambda candidate: _rendered_prompt_token_count(  # noqa: E731
+        candidate,
+        thinking=thinking,
+        tools=tools,
+    )
+    cached_suffix = "\ncycle=00000000; member=cached; answer with READY."
     cached_body = _fit_repeated_unit(
         prefix=seed,
         unit=record,
         suffix=cached_suffix,
-        target_tokens=context_target,
+        target_tokens=min(context_target, max_prompt_tokens),
+        count_candidate=count_rendered,
     )
     if cached_body is None:
         # The caller only reaches this helper when a tokenizer path is set,
@@ -204,12 +316,13 @@ def _exact_workload_bodies(*, seed: str, record: str, tail_record: str, context_
         cached_chars = max(1024, context_target * 4)
         cached_body = (record * ((cached_chars // len(record)) + 1))[:cached_chars]
     if fresh_tail_target > 0:
-        fresh_suffix = "\ncycle=0; member=fresh; answer with READY."
+        fresh_suffix = "\ncycle=00000000; member=fresh; answer with READY."
         fresh_tail = _fit_repeated_unit(
             prefix=seed + cached_body,
             unit=tail_record,
             suffix=fresh_suffix,
-            target_tokens=context_target + fresh_tail_target,
+            target_tokens=min(context_target + fresh_tail_target, max_prompt_tokens),
+            count_candidate=count_rendered,
         )
         if fresh_tail is None:
             tail_chars = max(1024, fresh_tail_target * 4)
@@ -248,17 +361,33 @@ def _token_count(text: str) -> tuple[int, bool]:
 
     model_path = os.environ.get("Q38_TOKENIZER_PATH")
     if model_path:
-        try:
-            from transformers import AutoTokenizer  # type: ignore
-
-            tokenizer = _TOKENIZER_CACHE.get(model_path)
-            if tokenizer is None:
-                tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True, trust_remote_code=True)
-                _TOKENIZER_CACHE[model_path] = tokenizer
-            return len(tokenizer.encode(text, add_special_tokens=False)), True
-        except Exception:
-            pass
+        tokenizer = _tokenizer_for_path(model_path)
+        if tokenizer is not None:
+            try:
+                return _encoded_token_count(tokenizer, text), True
+            except Exception:
+                pass
     return max(1, len(text) // 4), False
+
+
+def _encoded_token_count(tokenizer: Any, text: str) -> int:
+    """Count IDs without Transformers' advisory max-length warning.
+
+    The fitting search intentionally probes a candidate just above the target
+    to find the final at-or-below repeat count.  ``PreTrainedTokenizerBase``
+    emits a scary ``Token indices sequence length`` warning for that probe even
+    though the candidate is never sent to the server.  The Rust backend is the
+    same tokenizer implementation and preserves added special tokens, while
+    avoiding the advisory warning and its extra Python conversion.
+    """
+
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is not None:
+        encoded = backend.encode(text, add_special_tokens=False)
+        ids = getattr(encoded, "ids", None)
+        if isinstance(ids, list):
+            return len(ids)
+    return len(tokenizer.encode(text, add_special_tokens=False))
 
 
 def _iter_sse(response: Any) -> Iterator[dict[str, Any]]:
@@ -508,8 +637,20 @@ class OpenAIStreamClient:
 def workload_manifest(workload: Workload) -> dict[str, Any]:
     cached = workload.prompt(cycle=0, fresh=False)
     fresh = workload.prompt(cycle=0, fresh=True)
-    cached_count, cached_exact = _token_count(cached)
-    fresh_count, fresh_exact = _token_count(fresh)
+    cached_count, cached_exact = _rendered_prompt_token_count(
+        cached,
+        thinking=workload.thinking,
+        tools=workload.tools,
+    )
+    fresh_count, fresh_exact = _rendered_prompt_token_count(
+        fresh,
+        thinking=workload.thinking,
+        tools=workload.tools,
+    )
+    cached_user_count, cached_user_exact = _token_count(cached)
+    fresh_user_count, fresh_user_exact = _token_count(fresh)
+    native_input_budget = max(1, NATIVE_CONTEXT_LENGTH - max(0, workload.output_tokens))
+    fitted_prompt_budget = max(1, native_input_budget - PROMPT_TOKEN_SAFETY_MARGIN)
     return {
         "case": "BANG-001",
         "protocol": "synthetic-prefix-c1-c2-c1",
@@ -517,7 +658,20 @@ def workload_manifest(workload: Workload) -> dict[str, Any]:
         "fresh_tail_target": workload.fresh_tail_target,
         "cached_prompt_tokens": cached_count,
         "fresh_prompt_tokens": fresh_count,
+        "cached_user_content_tokens": cached_user_count,
+        "fresh_user_content_tokens": fresh_user_count,
         "token_count_exact": cached_exact and fresh_exact,
+        "prompt_token_source": "rendered-chat-template" if cached_exact and fresh_exact else "four-character-estimate",
+        "native_context_length": NATIVE_CONTEXT_LENGTH,
+        "native_input_budget": native_input_budget,
+        "fitted_prompt_budget": fitted_prompt_budget,
+        "prompt_budget_ok": (
+            cached_count <= fitted_prompt_budget
+            and fresh_count <= fitted_prompt_budget
+            and cached_count + max(0, workload.output_tokens) <= NATIVE_CONTEXT_LENGTH
+            and fresh_count + max(0, workload.output_tokens) <= NATIVE_CONTEXT_LENGTH
+        ),
+        "user_content_token_count_exact": cached_user_exact and fresh_user_exact,
         "cached_prompt_sha256": sha256_text(cached),
         "fresh_prompt_sha256": sha256_text(fresh),
         "cycles": workload.cycles,
@@ -553,6 +707,7 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
                 "raw_token_ids_observable": raw_token_ids_observable,
                 "token_count_exact": bool(manifest.get("token_count_exact")) and response_token_count_exact,
                 "prompt_token_count_exact": manifest.get("token_count_exact"),
+                "prompt_budget_ok": manifest.get("prompt_budget_ok"),
                 "response_token_count_exact": response_token_count_exact,
                 "nonfinite_numeric_values": nonfinite_numeric_values,
                 "status": status,
@@ -664,12 +819,23 @@ def run(workload: Workload, *, client: OpenAIStreamClient, output_dir: Path | No
         print(f"cycle={cycle + 1}/{workload.cycles} elapsed={metrics.samples['cycle_elapsed_s'][-1]:.2f}s")
     exact = bool(manifest.get("token_count_exact")) and response_token_count_exact
     if output_dir:
-        write_summary("pass" if raw_token_ids_observable and canary.detections == 0 and exact and nonfinite_numeric_values == 0 else "unobservable")
+        write_summary(
+            "pass"
+            if raw_token_ids_observable
+            and canary.detections == 0
+            and exact
+            and manifest.get("prompt_budget_ok")
+            and nonfinite_numeric_values == 0
+            else "unobservable"
+        )
     if not raw_token_ids_observable:
         print("warning: endpoint exposed no raw token IDs; zero detections are not a correctness pass", file=sys.stderr)
         return 2
     if not exact:
         print("warning: prompt or provider output token counts are not exact; correctness gate remains closed", file=sys.stderr)
+        return 2
+    if not manifest.get("prompt_budget_ok"):
+        print("warning: rendered prompt exceeds the native context budget; correctness gate remains closed", file=sys.stderr)
         return 2
     if nonfinite_numeric_values:
         print("warning: provider evidence contained NaN/Inf values; correctness gate remains closed", file=sys.stderr)

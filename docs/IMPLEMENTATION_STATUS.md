@@ -1141,3 +1141,28 @@ no non-finite values, and no repeated raw token zero. These are startup/API
 and instrumentation checks only: A1 intentionally does not exercise target
 CUDA-Graph replay, so the native-256K M6 soak and M7 throughput/tokens-per-joule
 gates remain open.
+
+## 2026-08-31 exact rendered-prompt budget contract
+
+The first v12 A2 graph-audit attempt was stopped before a response completed.
+Its client-side exact tokenizer fitter counted only the raw user content when
+declaring a 260K prompt, while SGLang serves the rendered Qwen template with a
+system frame, tool schema, thinking markers, and generation prompt.  The
+resulting request was not valid native-context evidence and was discarded; the
+two containers were then stopped with the approved direct lifecycle command.
+
+The harness now counts the same render-then-`encode(add_special_tokens=False)`
+path as SGLang, fits repeated records at or below the requested budget, reserves
+the requested completion and a 1,024-token cycle-marker margin, and exposes
+both rendered and raw user-content counts in the manifest.  The Rust tokenizer
+backend is used for fitting probes so an intentionally over-target candidate
+does not emit a misleading max-length warning.  `prompt_budget_ok` is now part
+of both BANG and mixed-soak correctness gates.  Synthetic-tokenizer regression
+fixtures cover the upper-bound and tool/thinking-template contracts; the full
+suite passes with 177 tests and five expected skips.
+
+An exact-tokenizer dry run inside the runtime image reports the corrected
+native-256K thinking/tools case at 259,980 rendered prompt tokens (completion
+reserve 128; fitted budget 260,992), with no over-length warning.  The updated
+workload code must still be rebuilt into the serving image before the A2 graph
+replay test is repeated.  M6 and M7 remain open.

@@ -10,9 +10,16 @@ from evals.soak import SOAK_TRAFFIC, Workload, _load_hardware_preflight_report, 
 
 class SoakTests(unittest.TestCase):
     def test_soak_manifest_declares_raw_token_and_clock_gates(self):
-        manifest = soak_manifest(duration_seconds=10, concurrency=2, model="qwen", worker_ssh="worker")
+        manifest = soak_manifest(
+            duration_seconds=10,
+            concurrency=2,
+            model="qwen",
+            output_tokens=256,
+            worker_ssh="worker",
+        )
         self.assertEqual(manifest["clock_mhz"], 2000)
         self.assertEqual(manifest["worker_ssh"], "worker")
+        self.assertEqual(manifest["output_tokens"], 256)
         self.assertIn("return_token_ids", manifest["raw_token_transport"])
         self.assertEqual(len(manifest["traffic"]), 8)
         self.assertEqual(manifest["native_context_length"], 262_144)
@@ -24,6 +31,7 @@ class SoakTests(unittest.TestCase):
             duration_seconds=10,
             concurrency=2,
             model="qwen",
+            output_tokens=64,
             worker_ssh="worker",
             hardware_preflight_required=True,
         )
@@ -32,6 +40,7 @@ class SoakTests(unittest.TestCase):
             duration_seconds=10,
             concurrency=2,
             model="qwen",
+            output_tokens=64,
             worker_ssh="worker",
             hardware_preflight_required=False,
         )

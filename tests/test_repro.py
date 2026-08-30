@@ -3,10 +3,15 @@ from __future__ import annotations
 import unittest
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from evals.bang_loop_repro import (
+    _EXACT_WORKLOAD_CACHE,
+    _TOKENIZER_CACHE,
     Workload,
     _extract_token_ids,
+    _fit_repeated_unit,
+    _rendered_prompt_token_count,
     _response_evidence,
     _response_token_count_exact,
     run,
@@ -15,6 +20,13 @@ from evals.bang_loop_repro import (
 
 
 class ReproTests(unittest.TestCase):
+    def tearDown(self):
+        # Tests below install a synthetic tokenizer through the same cache the
+        # live exact-count path uses.  Never let that fixture leak into a later
+        # test or a caller importing this module in-process.
+        _TOKENIZER_CACHE.clear()
+        _EXACT_WORKLOAD_CACHE.clear()
+
     def test_manifest_describes_prefix_extension(self):
         manifest = workload_manifest(Workload(context_target=100, fresh_tail_target=20, cycles=2))
         self.assertEqual(manifest["expected_sequence"], ["C1", "C2", "C1"])
@@ -41,6 +53,64 @@ class ReproTests(unittest.TestCase):
         self.assertTrue(_response_token_count_exact({"token_ids": [4, 5], "completion_tokens": 2}))
         self.assertFalse(_response_token_count_exact({"token_ids": [4], "completion_tokens": 2}))
         self.assertFalse(_response_token_count_exact({"token_ids": [4, 5]}))
+
+    def test_repeated_unit_fitter_is_an_at_or_below_bound(self):
+        with patch.dict("os.environ", {"Q38_TOKENIZER_PATH": "synthetic"}, clear=False):
+            fitted = _fit_repeated_unit(
+                prefix="",
+                unit="x",
+                suffix="",
+                target_tokens=10,
+                count_candidate=lambda value: (len(value), True),
+            )
+        self.assertEqual(fitted, "x" * 10)
+
+    def test_rendered_counter_includes_qwen_template_options(self):
+        class FakeTokenizer:
+            def __init__(self):
+                self.calls = []
+
+            def apply_chat_template(self, messages, **kwargs):
+                self.calls.append((messages, kwargs))
+                return messages[0]["content"] + messages[1]["content"] + ("T" if kwargs.get("tools") else "")
+
+            def encode(self, text, *, add_special_tokens):
+                self.assert_add_special_tokens = add_special_tokens
+                return list(text)
+
+        tokenizer = FakeTokenizer()
+        with patch.dict("os.environ", {"Q38_TOKENIZER_PATH": "synthetic"}, clear=False):
+            _TOKENIZER_CACHE["synthetic"] = tokenizer
+            count, exact = _rendered_prompt_token_count("abc", thinking=True, tools=True)
+        self.assertTrue(exact)
+        self.assertEqual(count, len("You are a correctness test client.abcT"))
+        self.assertEqual(tokenizer.calls[0][1]["enable_thinking"], True)
+        self.assertEqual(tokenizer.calls[0][1]["preserve_thinking"], True)
+        self.assertEqual(tokenizer.calls[0][1]["add_generation_prompt"], True)
+        self.assertEqual(tokenizer.calls[0][1]["tools"][0]["function"]["name"], "lookup_release_note")
+
+    def test_exact_manifest_reports_rendered_budget_not_raw_content(self):
+        class FakeTokenizer:
+            def apply_chat_template(self, messages, **kwargs):
+                # The fixed frame is intentionally large enough to make a raw
+                # content-only count disagree with the rendered request.
+                frame = "F" * (40 if kwargs.get("tools") else 20)
+                return frame + messages[1]["content"]
+
+            def encode(self, text, *, add_special_tokens):
+                return list(text)
+
+        with patch.dict("os.environ", {"Q38_TOKENIZER_PATH": "synthetic"}, clear=False):
+            _TOKENIZER_CACHE["synthetic"] = FakeTokenizer()
+            manifest = workload_manifest(
+                Workload(context_target=1_200, fresh_tail_target=200, output_tokens=1, cycles=1)
+            )
+        self.assertTrue(manifest["token_count_exact"])
+        self.assertEqual(manifest["prompt_token_source"], "rendered-chat-template")
+        self.assertTrue(manifest["prompt_budget_ok"])
+        self.assertLessEqual(manifest["cached_prompt_tokens"], manifest["fitted_prompt_budget"])
+        self.assertLessEqual(manifest["fresh_prompt_tokens"], manifest["fitted_prompt_budget"])
+        self.assertGreater(manifest["cached_prompt_tokens"], manifest["cached_user_content_tokens"])
 
     def test_completion_count_falls_back_to_sglang_meta_info(self):
         from evals.bang_loop_repro import _completion_tokens

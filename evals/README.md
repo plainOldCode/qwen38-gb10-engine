@@ -12,6 +12,15 @@ path separately. It does not flush or restart a server. Exact token counts requi
 its sibling `blobs/` directory); otherwise the manifest marks its
 character-ratio count as an estimate.
 
+For exact long-context cases the manifest counts the fully rendered Qwen chat
+template (system frame, tool schema, thinking markers, and generation prompt)
+using the same render-then-`encode(add_special_tokens=False)` contract as
+SGLang.  The repeated-record fitter treats `context_target` as an upper bound,
+reserves the requested completion plus a 1,024-token cycle-marker safety
+margin, and records `prompt_token_source` and `prompt_budget_ok`.  A raw
+user-content count is retained only as diagnostic context; it is not evidence
+that the request fits `max_model_len`.
+
 The other gates are intentionally separate:
 
 * `stream_smoke.py` checks SSE framing, `reasoning_content`, `finish_reason`,

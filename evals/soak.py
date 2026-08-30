@@ -18,7 +18,15 @@ if __package__ in {None, ""}:
 
 from engine.q38_gb10.canary import RawTokenCanary
 from engine.q38_gb10.evidence import nonfinite_paths, observation_payload, write_artifact
-from evals.bang_loop_repro import OpenAIStreamClient, Workload, _response_token_count_exact, _token_count
+from evals.bang_loop_repro import (
+    NATIVE_CONTEXT_LENGTH,
+    PROMPT_TOKEN_SAFETY_MARGIN,
+    OpenAIStreamClient,
+    Workload,
+    _rendered_prompt_token_count,
+    _response_token_count_exact,
+    _token_count,
+)
 from evals.throughput_energy import _hardware_preflight
 
 
@@ -92,30 +100,82 @@ def soak_manifest(
     duration_seconds: int,
     concurrency: int,
     model: str,
+    output_tokens: int = 128,
     worker_ssh: str | None = None,
     hardware_preflight_required: bool = True,
 ) -> dict[str, Any]:
     token_counts = []
     for item in SOAK_TRAFFIC:
-        prompt = Workload(
+        workload = Workload(
             context_target=int(item["context_target"]),
             fresh_tail_target=int(item["fresh_tail_target"]),
-        ).prompt(cycle=0, fresh=False)
-        count, exact = _token_count(prompt)
-        token_counts.append({"name": item["name"], "prompt_tokens": count, "exact": exact})
+            output_tokens=output_tokens,
+            thinking=bool(item["thinking"]),
+            tools=bool(item["tools"]),
+        )
+        cached = workload.prompt(cycle=0, fresh=False)
+        fresh = workload.prompt(cycle=0, fresh=True)
+        cached_count, cached_exact = _rendered_prompt_token_count(
+            cached,
+            thinking=workload.thinking,
+            tools=workload.tools,
+        )
+        fresh_count, fresh_exact = _rendered_prompt_token_count(
+            fresh,
+            thinking=workload.thinking,
+            tools=workload.tools,
+        )
+        cached_user_count, cached_user_exact = _token_count(cached)
+        fresh_user_count, fresh_user_exact = _token_count(fresh)
+        token_counts.append(
+            {
+                "name": item["name"],
+                "thinking": workload.thinking,
+                "tools": workload.tools,
+                "prompt_tokens": cached_count,
+                "fresh_prompt_tokens": fresh_count,
+                "user_content_tokens": cached_user_count,
+                "fresh_user_content_tokens": fresh_user_count,
+                "exact": cached_exact and fresh_exact,
+                "user_content_exact": cached_user_exact and fresh_user_exact,
+                "requested_cached_tokens": workload.context_target,
+                "requested_fresh_tokens": workload.context_target + workload.fresh_tail_target,
+                "native_input_budget": max(1, NATIVE_CONTEXT_LENGTH - workload.output_tokens),
+                "fitted_prompt_budget": max(
+                    1,
+                    NATIVE_CONTEXT_LENGTH - workload.output_tokens - PROMPT_TOKEN_SAFETY_MARGIN,
+                ),
+                "within_native_context": (
+                    cached_count + workload.output_tokens <= NATIVE_CONTEXT_LENGTH
+                    and fresh_count + workload.output_tokens <= NATIVE_CONTEXT_LENGTH
+                ),
+            }
+        )
     return {
         "case": "native-256k-mixed-traffic-soak",
         "duration_seconds": duration_seconds,
         "concurrency": concurrency,
+        "output_tokens": output_tokens,
         "model": model,
         "clock_mhz": 2000,
         "worker_ssh": worker_ssh,
         "hardware_preflight_required": hardware_preflight_required,
-        "native_context_length": 262_144,
+        "native_context_length": NATIVE_CONTEXT_LENGTH,
         "raw_token_transport": "non-stream return_token_ids=true",
         "traffic": [dict(item) for item in SOAK_TRAFFIC],
         "prompt_token_counts": token_counts,
         "token_count_exact": bool(token_counts) and all(item["exact"] for item in token_counts),
+        "prompt_budget_ok": bool(token_counts)
+        and all(
+            item["within_native_context"]
+            and item["prompt_tokens"] <= item["fitted_prompt_budget"]
+            and item["fresh_prompt_tokens"] <= item["fitted_prompt_budget"]
+            for item in token_counts
+        ),
+        "prompt_token_source": "rendered-chat-template"
+        if bool(token_counts) and all(item["exact"] for item in token_counts)
+        else "four-character-estimate",
+        "prompt_token_safety_margin": PROMPT_TOKEN_SAFETY_MARGIN,
     }
 
 
@@ -157,6 +217,7 @@ def main() -> int:
         duration_seconds=args.duration_seconds,
         concurrency=args.concurrency,
         model=args.model,
+        output_tokens=args.max_tokens,
         worker_ssh=args.worker_ssh,
         hardware_preflight_required=not args.skip_hardware_preflight or args.hardware_preflight_report is not None,
     )
@@ -344,7 +405,17 @@ def main() -> int:
         "cycle_elapsed_s": elapsed_samples,
         "stop_reason": stop_reason,
         "first_failure": first_failure,
-        "status": "pass" if errors == 0 and token_zero == 0 and observed > 0 and manifest.get("token_count_exact") and response_token_count_exact and nonfinite_numeric_values == 0 else "fail",
+        "status": "pass"
+        if (
+            errors == 0
+            and token_zero == 0
+            and observed > 0
+            and manifest.get("token_count_exact")
+            and manifest.get("prompt_budget_ok")
+            and response_token_count_exact
+            and nonfinite_numeric_values == 0
+        )
+        else "fail",
     }
     if args.output_dir:
         checkpoint(result["status"])
