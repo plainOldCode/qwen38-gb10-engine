@@ -11,7 +11,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -87,7 +87,14 @@ SOAK_TRAFFIC: tuple[dict[str, Any], ...] = (
 )
 
 
-def soak_manifest(*, duration_seconds: int, concurrency: int, model: str, worker_ssh: str | None = None) -> dict[str, Any]:
+def soak_manifest(
+    *,
+    duration_seconds: int,
+    concurrency: int,
+    model: str,
+    worker_ssh: str | None = None,
+    hardware_preflight_required: bool = True,
+) -> dict[str, Any]:
     token_counts = []
     for item in SOAK_TRAFFIC:
         prompt = Workload(
@@ -103,13 +110,25 @@ def soak_manifest(*, duration_seconds: int, concurrency: int, model: str, worker
         "model": model,
         "clock_mhz": 2000,
         "worker_ssh": worker_ssh,
-        "hardware_preflight_required": True,
+        "hardware_preflight_required": hardware_preflight_required,
         "native_context_length": 262_144,
         "raw_token_transport": "non-stream return_token_ids=true",
         "traffic": [dict(item) for item in SOAK_TRAFFIC],
         "prompt_token_counts": token_counts,
         "token_count_exact": bool(token_counts) and all(item["exact"] for item in token_counts),
     }
+
+
+def _load_hardware_preflight_report(path: Path) -> dict[str, Any]:
+    """Load an externally captured paired preflight without trusting its shape."""
+
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"passed": False, "error": f"invalid hardware preflight report: {type(exc).__name__}: {exc}"}
+    if not isinstance(loaded, Mapping):
+        return {"passed": False, "error": "hardware preflight report must be a JSON object"}
+    return dict(loaded)
 
 
 def main() -> int:
@@ -122,18 +141,40 @@ def main() -> int:
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH") or os.environ.get("Q38_WORKER_SSH"), help="SSH target for paired clock/MTU checks")
     parser.add_argument("--skip-hardware-preflight", action="store_true", help="diagnostic only: skip paired clock/MTU checks")
+    parser.add_argument(
+        "--hardware-preflight-report",
+        type=Path,
+        help="read a paired clock/MTU JSON report captured outside the runtime container",
+    )
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     if args.duration_seconds < 1 or args.concurrency < 1 or args.max_tokens < 1:
         parser.error("duration, concurrency, and max-tokens must be positive")
-    manifest = soak_manifest(duration_seconds=args.duration_seconds, concurrency=args.concurrency, model=args.model, worker_ssh=args.worker_ssh)
+    if args.skip_hardware_preflight and args.hardware_preflight_report:
+        parser.error("--skip-hardware-preflight and --hardware-preflight-report are mutually exclusive")
+    manifest = soak_manifest(
+        duration_seconds=args.duration_seconds,
+        concurrency=args.concurrency,
+        model=args.model,
+        worker_ssh=args.worker_ssh,
+        hardware_preflight_required=not args.skip_hardware_preflight or args.hardware_preflight_report is not None,
+    )
     if not args.execute:
         print(json.dumps({"mode": "dry-run", "manifest": manifest}, indent=2, sort_keys=True))
         return 0
     api_key = args.api_key or os.environ.get("Q38_API_KEY")
     hardware_preflight = None
-    if not args.skip_hardware_preflight:
+    if args.hardware_preflight_report:
+        hardware_preflight = _load_hardware_preflight_report(args.hardware_preflight_report)
+        if not hardware_preflight.get("passed"):
+            result = {"manifest": manifest, "hardware_preflight": hardware_preflight, "status": "preflight-failed", "elapsed_seconds": 0, "errors": 0, "raw_token_zero_detections": 0, "raw_token_observable_responses": 0}
+            if args.output_dir:
+                write_artifact(args.output_dir, "native-256k-soak-manifest.json", manifest)
+                write_artifact(args.output_dir, "native-256k-soak.json", result)
+            print(json.dumps(result, indent=2, sort_keys=True, default=str))
+            return 2
+    elif not args.skip_hardware_preflight:
         hardware_preflight = _hardware_preflight(args.worker_ssh)
         if not hardware_preflight.get("passed"):
             result = {"manifest": manifest, "hardware_preflight": hardware_preflight, "status": "preflight-failed", "elapsed_seconds": 0, "errors": 0, "raw_token_zero_detections": 0, "raw_token_observable_responses": 0}
