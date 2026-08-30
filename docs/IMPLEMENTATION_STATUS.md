@@ -1086,3 +1086,37 @@ clock/MTU preflight evidence. M6 remains open until its `elapsed_seconds`
 reaches 28,800 with zero request errors, non-finite values, and repeated raw
 token-ID-0 detections; M7 remains open pending the passing A5 performance and
 tokens/J comparison.
+
+## 2026-08-31 v11 A8/A0 long-context isolation
+
+The required v9 A7 eight-hour attempt was stopped by the fail-closed canary at
+cycle 9 (507.40 s): the `native-256k-thinking-tools` workload logged sampler
+NaN and four raw token-ID-0 loops. The preserved failure bundle is
+`/tmp/q38-evidence-v5/v9-a7-soak-8h-failure-20260831T0419/`; this keeps M6
+closed despite the earlier bounded 26-cycle pass.
+
+The paired v11 image (`sha256:7222b0c35e26221330d1d778021174304bbcd944f215ab6d45432b1f6336c0c5`)
+was then used for a controlled isolation. A8 (target graph + NEXTN, draft
+eager, radix disabled) reproduced the NaN/ID0 failure in its first 260K×4
+cycle, while a 120K single C1→C2→C1 BANG passed. A0 (graphs, NEXTN, and radix
+all disabled) passed the same native 260K×4 soak for two cycles/eight
+responses with exact counts and no non-finite values. The reviewed comparison
+is `results/2026-08-31-v11-a8-a0-long-context-isolation.md`.
+
+This removes radix reuse as a sufficient explanation and prioritizes a
+long-context NEXTN/graph state or QSA/Mamba metadata transition. The result
+does not identify one kernel as the root cause: the repository continues to
+own containment and evidence, while the generic state/epoch, scheduler, graph
+replay, and QSA semantic fix belongs upstream in SGLang. A2 (target graph
+without NEXTN) and A1/A3 follow-up arms remain required before changing the
+release profile. M6 and M7 remain open.
+
+The A2 follow-up independently failed the same 260K×4 first cycle after
+570.45 s with sampler NaN and two raw ID-0 canary rejections, even though
+NEXTN and radix were disabled. The graph-free A1 arm emitted no NaN/canary,
+but its four long requests exceeded the 600 s client timeout; a separate
+120K single C1→C2→C1 BANG on A1 passed with zero detections and non-finite
+values. These results make target CUDA Graph replay/state the strongest
+current trigger, not a proven single-kernel root cause. The complete A2/A1
+comparison and artifacts are in
+`results/2026-08-31-v11-a8-a0-long-context-isolation.md`; M6 remains open.
