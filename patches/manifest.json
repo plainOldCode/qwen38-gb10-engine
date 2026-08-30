@@ -222,7 +222,7 @@
       "anchors": [
         "def _sparse_gqa_prefill",
         "def _sparse_gqa_chunk_prefill",
-        "output = accumulator / normalizer[:, None]"
+        "normalizer = tl.zeros([BLOCK_M], tl.float32)"
       ],
       "marker": "q38-engine:qsa-prefill-finite",
       "reason": "Guard dense and chunked QSA prefill against zero/NaN softmax normalizers so an empty sparse row cannot become a repeated token-ID-0 stream.",

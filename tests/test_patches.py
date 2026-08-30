@@ -190,7 +190,7 @@ class PatchTests(unittest.TestCase):
                 anchors=(
                     "def _sparse_gqa_prefill",
                     "def _sparse_gqa_chunk_prefill",
-                    "output = accumulator / normalizer[:, None]",
+                    "normalizer = tl.zeros([BLOCK_M], tl.float32)",
                 ),
                 marker="q38-engine:qsa-prefill-finite",
                 reason="unit test",
