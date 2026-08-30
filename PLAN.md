@@ -513,6 +513,12 @@ Exit: every correctness gate passes with FP8 KV. This release may precede the
 final DeepSeek-beating performance milestone but must retain >=40 tok/s on the
 representative Hermes C1 workload.
 
+The first v8 native-256K mixed-traffic attempt remains a recorded failure, not
+partial credit: four concurrent thinking/tool requests reached a sampler
+`next_token_logits` NaN at cycle 32 and were rejected by the raw-token canary.
+M6 must be rerun from a fresh process after this high-concurrency
+prefill/verify reproducer is isolated and fixed.
+
 ### M7: Performance and tokens/J release
 
 - profile only the passing A5 path;

@@ -954,3 +954,23 @@ These results close the 100-cycle correctness and warmup slice for v8, but M6
 remains open until the soak completes and the final post-ready/JIT and Hermes
 C1 checks are recorded. M7 remains open until paired DeepSeek-relative C1/C4/C6
 throughput and tokens/J exceed all release thresholds.
+
+## 2026-08-31 scheduler-guard-v8 native-256K soak failure
+
+The first native-256K mixed-traffic soak did not close M6. It stopped at cycle
+33 after 1,562.47 seconds while four concurrent
+`native-256k-thinking-tools` requests were active (cycle 32, request index 3).
+The provider logged `NaN detected in sampler: next_token_logits`; the
+fail-closed Q38 canary then observed a repeated raw token-ID-0 run at positions
+0 through 3 and returned HTTP 400 for all four affected requests. The artifact
+is `/tmp/q38-evidence-v4/soak-v8/native-256k-soak.json`; incident logs are
+under `/tmp/q38-evidence-v4/soak-v8/failure/`.
+
+The run recorded 128 raw-token-observable responses, exact prompt and response
+counts, zero externally returned non-finite values, and zero canary detections
+in the summary because the guard intentionally rejected the corrupt requests.
+Those values do not make the run a pass: `errors=4` and `stop_reason=request-error`
+keep M6 closed. The service remained healthy after containment and enabled the
+process-local radix force-miss latch. This is a new high-concurrency native
+prefill/verify reproducer for the upstream SGLang investigation; the v8 stable
+Mamba-slot patch is necessary but not sufficient.
