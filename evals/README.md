@@ -29,6 +29,9 @@ The other gates are intentionally separate:
   across native-256K, 190K, 120K, 32K, and 1K contexts plus the 40K→45K→50K
   cache-growth sequence (eight hours by default) and stops at the first
   raw-token canary event.
+* `scripts/jit_audit.py` replays the warmed shape ladder after readiness and
+  fails closed on any new or modified compiler-cache entry outside an
+  explicitly documented prefix.
 * `qsa_parity.py --execute` runs the optimized SM121 Triton/TileLang QSA
   prefill/decode/verify fixtures against the torch oracle. Run it inside the
   runtime image with the serving process stopped; unavailable vendor kernels

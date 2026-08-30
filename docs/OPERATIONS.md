@@ -62,6 +62,12 @@ python3 scripts/warmup.py --execute --worker-ssh gx10-02@192.168.100.11 \
   --worker-cache-base /home/gx10-02/qwen38-gb10-engine/.cache/q38-engine \
   --required-cache-roots triton
 
+# post-ready JIT audit: replay the warmed shape ladder and fail if either
+# rank creates or changes an unapproved compiler-cache entry
+python3 scripts/jit_audit.py --execute --worker-ssh gx10-02@192.168.100.11 \
+  --worker-cache-base /home/gx10-02/qwen38-gb10-engine/.cache/q38-engine \
+  --required-cache-roots triton
+
 # optimized SM121 QSA parity (run in the runtime image with the server stopped)
 docker exec -e PYTHONPATH=/opt/q38-engine q38-engine-head \
   python3 /opt/q38-engine/evals/qsa_parity.py --execute \
