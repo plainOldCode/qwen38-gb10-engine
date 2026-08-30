@@ -61,6 +61,15 @@ zero, and zero non-finite values; artifacts are under
 `/tmp/q38-evidence-v3/graph-isolation-v2-a4-lifecycle-normal/` and
 `/tmp/q38-evidence-v3/graph-isolation-v2-a4-lifecycle-tracking/`.
 
+Using the tokenizer mounted in the head container, the same 120K context +
+33K fresh tail thinking/tools workload passed after a cold `/flush_cache`
+(1/1) and across the warm 3-cycle check.  The exact-tokenizer 100-cycle
+C1→C2→C1 BANG run then passed 100/100 cycles with raw IDs observable,
+`detections=0`, and `nonfinite_numeric_values=0`:
+`/tmp/q38-evidence-v3/graph-isolation-v2-a4-bang100-thinking-tools/`.
+This is a correctness fallback result, not the required eight-hour soak or a
+DeepSeek-relative performance pass.
+
 The harness intentionally marked the artifact non-release because the host
 did not have the optional Transformers tokenizer (`token_count_exact=false`),
 and the measured values remain below the DeepSeek C6 reference. This confirms

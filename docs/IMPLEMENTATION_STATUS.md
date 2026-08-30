@@ -714,6 +714,19 @@ non-finite values; their artifacts are under
 `/tmp/q38-evidence-v3/graph-isolation-v2-a4-lifecycle-normal/` and
 `/tmp/q38-evidence-v3/graph-isolation-v2-a4-lifecycle-tracking/`.
 
+The exact-tokenizer BANG-001 workload was then rerun inside the head
+container, where the model tokenizer is available.  A cold one-cycle run
+after an explicit `/flush_cache` and a warm three-cycle run both passed with
+exact prompt/response counts, raw IDs observable, zero detections, and zero
+non-finite values.  The full 100-cycle C1→C2→C1 run under the same 120K
+context target, 33K fresh tail, thinking/tools, and 2000 MHz cap also passed
+100/100 cycles.  Its machine-readable artifact is
+`/tmp/q38-evidence-v3/graph-isolation-v2-a4-bang100-thinking-tools/`;
+the cold confirmation is under
+`/tmp/q38-evidence-v3/graph-isolation-v2-a4-cold-bang1-thinking-tools/`.
+This closes the bounded A4 fallback BANG requirement, but it is not the
+eight-hour mixed soak and does not make A4 an M7 performance pass.
+
 The harness marked that artifact non-release because this host run lacked the
 optional local Transformers tokenizer (`token_count_exact=false`); the values
 are therefore a recovery diagnostic, not an M7 comparison.  They also remain
