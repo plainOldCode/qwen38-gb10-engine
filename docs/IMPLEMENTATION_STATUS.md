@@ -483,3 +483,14 @@ graph-mamba-reset-v2 native-256K soak is active, so the running correctness
 evidence remains attributable to one immutable image.  A new candidate soak,
 paired throughput run, and cache-hit/quarantine regression probe are required
 after a separately approved service replacement.
+
+## 2026-08-30 graph-mamba-reset-v4 prepared
+
+The latest source (including the `radix_cache_force_miss` diagnostic gauge)
+was rebuilt as `qwen38-gb10-engine:graph-mamba-reset-v4` with immutable image
+ID `sha256:0d780d196c2c8528d0e25385db8d279e7faef185bbb60306302231a3ada17121`.
+The image passed the in-image 141-test suite, vendor verification, metrics
+sanitizer, and all four runtime patch postconditions.  It is a candidate only:
+the graph-mamba-reset-v2 service and its native-256K soak remain untouched
+until that soak exits, after which v4 must be synchronized to `gx10-02` and
+receive a fresh paired correctness/performance evidence bundle.
