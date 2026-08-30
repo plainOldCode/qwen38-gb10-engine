@@ -12,11 +12,23 @@ class CanaryTests(unittest.TestCase):
     def test_token_zero_is_seen_before_parser(self):
         seen = []
         canary = RawTokenCanary(on_detection=seen.append)
-        observation = canary.observe("r1", [42, 0, 7], metadata={"graph_bucket": 4})
+        observation = canary.observe("r1", [42, 0, 0, 0, 7], metadata={"graph_bucket": 4})
         self.assertTrue(observation.corrupted)
         self.assertEqual(observation.first_zero_index, 1)
+        self.assertEqual(observation.first_anomaly_index, 1)
+        self.assertEqual(observation.zero_run_lengths, (3,))
         self.assertEqual(canary.detections, 1)
         self.assertEqual(seen[0].request_id, "r1")
+
+    def test_single_exclamation_token_is_observed_but_not_corrupt(self):
+        canary = RawTokenCanary()
+        observation = canary.observe("r1", [42, 0, 7])
+        self.assertFalse(observation.corrupted)
+        self.assertTrue(observation.has_zero_token)
+        self.assertEqual(observation.zero_positions, (1,))
+        self.assertEqual(observation.zero_run_lengths, (1,))
+        self.assertEqual(canary.zero_observations, 1)
+        self.assertEqual(canary.detections, 0)
 
     def test_artifact_is_atomic_and_redacted(self):
         canary = RawTokenCanary()
@@ -41,6 +53,13 @@ class CanaryTests(unittest.TestCase):
             canary.observe("r1", [True, 2])
         with self.assertRaises(ValueError):
             canary.observe("r1", [-1])
+
+    def test_zero_run_threshold_is_configurable(self):
+        canary = RawTokenCanary(zero_run_threshold=2)
+        self.assertFalse(canary.observe("r1", [0]).corrupted)
+        self.assertTrue(canary.observe("r2", [0, 0]).corrupted)
+        with self.assertRaises(ValueError):
+            RawTokenCanary(zero_run_threshold=0)
 
 
 if __name__ == "__main__":

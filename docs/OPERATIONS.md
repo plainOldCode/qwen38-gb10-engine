@@ -67,7 +67,7 @@ python3 evals/release_gate.py --bang artifacts/raw/bang-001-summary.json \
 ```
 
 The wrapper passes the API key only to the child process; it is redacted from
-state and evidence. The standalone `--direct` path expresses A0–A6, verifies
+state and evidence. The standalone `--direct` path expresses A0–A7, verifies
 the pinned image labels, and runs a read-only CX7 MTU-9000 and 2000 MHz clock
 preflight; `--skip-clock-preflight`
 and `--skip-mtu-preflight` are reserved for a
@@ -92,8 +92,15 @@ when no worker checkout is available. This content-level check is separate
 from image-ID and NCCL-library equality and fails closed under `--strict` if
 either probe is unavailable or differs.
 
-On a raw token-ID-0 event, stop the workload, preserve the artifact and both
-rank logs, quarantine the prefix lineage, then pause/drain and flush only as a
-documented recovery experiment. Do not resume the same lineage as a valid
-cache hit. A run with no provider-exposed raw IDs is `unobservable`, never a
-zero-detection correctness pass.
+On a repeated raw token-ID-0 run (the historical `!!!!!!!!` signature), stop
+the workload, preserve the artifact and both rank logs, quarantine the prefix
+lineage, then pause/drain and flush only as a documented recovery experiment.
+An isolated ID `0` is valid `!` punctuation for the pinned tokenizer: record it
+for provenance, but do not quarantine the request. Do not resume a quarantined
+lineage as a valid cache hit. A run with no provider-exposed raw IDs is
+`unobservable`, never a zero-detection correctness pass.
+
+The Q38 lifecycle patch skips SGLang's `continue_generation` allocator flush by
+default (`Q38_ALLOW_CONTINUE_EMPTY_CACHE=0`) because the flush can race pending
+overlap/rebootstrap CUDA work. Set it to `1` only for an explicitly isolated
+forensics run and retain both-rank logs; it is not a production recovery step.

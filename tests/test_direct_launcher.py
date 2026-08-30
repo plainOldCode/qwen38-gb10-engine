@@ -122,6 +122,39 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertNotIn("do-not-leak", " ".join(plan.head_command))
         self.assertIn("Q38_API_KEY", plan.head_command)
 
+    def test_raw_canary_controls_are_explicit_and_default_safe(self):
+        plan = build_direct_plan(
+            load_profile("a0-oracle"),
+            DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+        )
+        head = list(plan.head_command)
+        self.assertIn("Q38_RAW_TOKEN_CANARY=1", head)
+        self.assertIn("Q38_ZERO_TOKEN_ID=0", head)
+        self.assertIn("Q38_ZERO_RUN_THRESHOLD=3", head)
+        self.assertIn("Q38_FORCE_RADIX_MISS_ON_CANARY=1", head)
+        self.assertIn("Q38_ALLOW_CONTINUE_EMPTY_CACHE=0", head)
+
+    def test_raw_canary_can_be_disabled_only_by_explicit_environment(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "Q38_RAW_TOKEN_CANARY": "0",
+                "Q38_ZERO_RUN_THRESHOLD": "4",
+                "Q38_FORCE_RADIX_MISS_ON_CANARY": "0",
+                "Q38_ALLOW_CONTINUE_EMPTY_CACHE": "1",
+            },
+            clear=False,
+        ):
+            plan = build_direct_plan(
+                load_profile("a0-oracle"),
+                DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+            )
+        head = list(plan.head_command)
+        self.assertIn("Q38_RAW_TOKEN_CANARY=0", head)
+        self.assertIn("Q38_ZERO_RUN_THRESHOLD=4", head)
+        self.assertIn("Q38_FORCE_RADIX_MISS_ON_CANARY=0", head)
+        self.assertIn("Q38_ALLOW_CONTINUE_EMPTY_CACHE=1", head)
+
     def test_malformed_deployment_port_fails_as_engine_error(self):
         with patch.dict("os.environ", {"PORT": "not-an-int"}, clear=False):
             with self.assertRaises(EngineError):

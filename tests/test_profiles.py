@@ -35,6 +35,15 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(profile.speculative_accept_threshold_single, 1.0)
         self.assertEqual(profile.effective_cuda_graph_buckets[-3:], (20, 24, 28))
 
+    def test_graph_safe_production_falls_back_eager_above_c5(self):
+        profile = load_profile("a7-production-graph-safe")
+        self.assertTrue(profile.decode_graph)
+        self.assertFalse(profile.cuda_graph_extend_to_max)
+        self.assertEqual(profile.effective_cuda_graph_buckets, (1, 2, 3, 4, 5))
+        args = profile.sglang_args()
+        graph_arg = args.index("--cuda-graph-bs-decode")
+        self.assertEqual(args[graph_arg + 1 :], ["1", "2", "3", "4", "5"])
+
     def test_profile_rejects_invalid_graph_and_speculation_dimensions(self):
         profile = load_profile("a5-production-fp8")
         with self.assertRaises(ProfileError):

@@ -62,6 +62,24 @@ def _controls_succeeded(results: list[dict[str, Any]]) -> bool:
     )
 
 
+def _recovery_succeeded(
+    result: Mapping[str, Any],
+    *,
+    probe_completed: bool,
+    control_error_key: str = "control_errors",
+) -> bool:
+    """Fail closed when a lifecycle control kills the API after HTTP 200."""
+
+    health = result.get("health")
+    return (
+        not result.get(control_error_key)
+        and probe_completed
+        and isinstance(health, Mapping)
+        and bool(health.get("healthy"))
+        and _controls_succeeded(result.get("control_results", []))
+    )
+
+
 def _health_probe(base_url: str, api_key: str | None) -> dict[str, Any]:
     """Confirm the server is healthy after closing a streaming connection."""
 
@@ -205,6 +223,7 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
                 result["probe_error"] = type(exc).__name__
         if "probe" in result and isinstance(result["probe"], Mapping):
             _record_response(result, result["probe"])
+        result["health"] = _health_probe(base_url, api_key)
         # SGLang may close the stream cleanly with ``finish_reason=abort``
         # instead of raising an HTTP/client exception.  Both forms prove the
         # request was actually aborted; a normal completion does not.
@@ -213,7 +232,7 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
             isinstance(probe, Mapping) and probe.get("finish_reason") == "abort"
         )
         result.update({
-            "status": "pass" if not result.get("control_error") and aborted and _controls_succeeded(result.get("control_results", [])) else "fail",
+            "status": "pass" if aborted and _recovery_succeeded(result, probe_completed=True, control_error_key="control_error") else "fail",
             "raw_token_ids_observable": False,
             "abort_observed": aborted,
         })
@@ -263,8 +282,14 @@ def execute_case(name: str, *, base_url: str, model: str, api_key: str | None, a
                     result.setdefault("control_errors", []).append(f"{type(exc).__name__}: {exc}")
             if "probe" in result and isinstance(result["probe"], Mapping):
                 _record_response(result, result["probe"])
+            # A control returning HTTP 200 is not sufficient evidence of a
+            # safe recovery: the previous retract probe accepted its control
+            # responses and then killed the scheduler asynchronously.  Probe
+            # health after the stream and every follow-up control so a crash is
+            # recorded as a lifecycle failure instead of a false pass.
+            result["health"] = _health_probe(base_url, api_key)
             probe_completed = "probe" in result or result.get("probe_error") not in {None, "TimeoutError"}
-            result["status"] = "pass" if not result.get("control_errors") and probe_completed and _controls_succeeded(result.get("control_results", [])) else "fail"
+            result["status"] = "pass" if _recovery_succeeded(result, probe_completed=probe_completed) else "fail"
         result["raw_token_ids_observable"] = False
         return result
     if name == "c4-to-c1":

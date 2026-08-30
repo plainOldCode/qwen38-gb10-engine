@@ -28,6 +28,7 @@ class HookConfig:
     profile: str = "a5-production-fp8"
     state_capacity: int = 28
     zero_token_id: int = 0
+    zero_run_threshold: int = 3
 
 
 class Q38RuntimeHook:
@@ -46,6 +47,7 @@ class Q38RuntimeHook:
         self.runtime = runtime or EngineRuntime(
             state_capacity=self.config.state_capacity,
             zero_token_id=self.config.zero_token_id,
+            zero_run_threshold=self.config.zero_run_threshold,
         )
 
     @classmethod
@@ -59,7 +61,15 @@ class Q38RuntimeHook:
         raw_capacity = os.environ.get("Q38_STATE_SLOT_CAPACITY")
         capacity = int(raw_capacity) if raw_capacity else selected.effective_state_slot_capacity
         zero_token_id = int(os.environ.get("Q38_ZERO_TOKEN_ID", "0"))
-        return cls(HookConfig(profile=selected.name, state_capacity=capacity, zero_token_id=zero_token_id))
+        zero_run_threshold = int(os.environ.get("Q38_ZERO_RUN_THRESHOLD", "3"))
+        return cls(
+            HookConfig(
+                profile=selected.name,
+                state_capacity=capacity,
+                zero_token_id=zero_token_id,
+                zero_run_threshold=zero_run_threshold,
+            )
+        )
 
     def request_start(
         self,
@@ -182,8 +192,11 @@ class Q38RuntimeHook:
             "request_id": observation.request_id,
             "token_ids": list(observation.token_ids),
             "zero_positions": list(observation.zero_positions),
+            "zero_run_lengths": list(observation.zero_run_lengths),
+            "anomaly_positions": list(observation.anomaly_positions),
             "corrupted": observation.corrupted,
             "first_zero_index": observation.first_zero_index,
+            "first_anomaly_index": observation.first_anomaly_index,
         }
 
     def request_complete(self, request_id: str, *, retain_lineage: bool = True) -> RetainedLineage | None:

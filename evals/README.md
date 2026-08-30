@@ -2,7 +2,9 @@
 
 `bang_loop_repro.py` is the first live harness. It creates only synthetic
 public records, asks for thinking and deterministic tools by default, and stops
-at the first raw token-ID-0 observation. The default correctness mode uses
+at the first repeated raw token-ID-0 run. The pinned tokenizer legitimately
+maps an isolated ID `0` to `!`, so isolated zeros are recorded but do not fail
+the request. The default correctness mode uses
 SGLang's non-stream `return_token_ids=true` response because SGLang rejects
 token IDs on streaming chat responses; pass `--streaming` to exercise the wire
 path separately. It does not flush or restart a server. Exact token counts require

@@ -29,12 +29,22 @@ class SGLangAdapterTests(unittest.TestCase):
     def test_zero_marks_request_abort_and_non_cacheable(self):
         adapter = Q38SGLangAdapter(state_capacity=1)
         req = _FakeReq()
-        result = adapter.observe(req, [5, 0, 6], phase="decode", live_batch_size=1)
+        result = adapter.observe(req, [5, 0, 0, 0, 6], phase="decode", live_batch_size=1)
         self.assertTrue(result.corrupted)
-        self.assertEqual(result.zero_positions, (1,))
+        self.assertEqual(result.zero_positions, (1, 2, 3))
+        self.assertEqual(result.anomaly_positions, (1, 2, 3))
         self.assertIsNotNone(req.finished_reason)
         self.assertTrue(req.skip_radix_cache_insert)
         adapter.finish(req)
+
+    def test_single_exclamation_is_not_aborted(self):
+        adapter = Q38SGLangAdapter(state_capacity=1)
+        req = _FakeReq()
+        result = adapter.observe(req, [5, 0, 6], phase="decode", live_batch_size=1)
+        self.assertFalse(result.corrupted)
+        self.assertEqual(result.zero_positions, (1,))
+        self.assertEqual(result.anomaly_positions, ())
+        self.assertIsNone(req.finished_reason)
 
     def test_state_slot_is_released_after_normal_completion(self):
         adapter = Q38SGLangAdapter(state_capacity=1)
@@ -56,4 +66,3 @@ class SGLangAdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

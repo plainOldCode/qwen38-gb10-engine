@@ -20,11 +20,21 @@ class EngineRuntime:
     compacted or a raw token can be observed.
     """
 
-    def __init__(self, *, state_capacity: int, zero_token_id: int = 0):
+    def __init__(
+        self,
+        *,
+        state_capacity: int,
+        zero_token_id: int = 0,
+        zero_run_threshold: int = 3,
+    ):
         self.state = RequestStateCoordinator(state_capacity)
         self.graph = GraphMetadataStore()
         self.metrics = Metrics()
-        self.canary = RawTokenCanary(zero_token_id=zero_token_id, on_detection=self._on_token_detection)
+        self.canary = RawTokenCanary(
+            zero_token_id=zero_token_id,
+            zero_run_threshold=zero_run_threshold,
+            on_detection=self._on_token_detection,
+        )
         self._handles: dict[str, StateHandle] = {}
         self.metrics.set("state_slot_capacity", state_capacity)
 
@@ -112,6 +122,8 @@ class EngineRuntime:
             generated_only=generated_only,
             prompt_length=prompt_length,
         )
+        if observation.has_zero_token:
+            self.metrics.inc("raw_token_zero_observations")
         if observation.corrupted:
             self.metrics.inc("raw_token_zero_detections")
         return observation
@@ -298,6 +310,7 @@ class EngineRuntime:
             "metrics": self.metrics.snapshot(),
             "canary": {
                 "detections": self.canary.detections,
+                "zero_observations": self.canary.zero_observations,
                 "affected_requests": sorted(self.canary.affected_requests),
                 "first_divergence": observation_payload(first_divergence) if first_divergence else None,
                 "observations": len(observations),
@@ -315,7 +328,7 @@ class EngineRuntime:
         if handle is None:
             return
         try:
-            self.state.quarantine(handle, reason="raw-token-zero")
+            self.state.quarantine(handle, reason="raw-token-bang-loop")
             self.metrics.inc("quarantined_lineages")
             self._update_slot_gauge()
         except StateError:

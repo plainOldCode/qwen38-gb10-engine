@@ -68,14 +68,15 @@
       "kind": "replace",
       "target": "python/sglang/srt/managers/scheduler.py",
       "expected_sha256": "2460566f213235a5dc4c4be4dd1b684f65859239205eab7193f4b92dd5002e60",
-      "post_sha256": "0d6b23b2a459bed802eaf27a26148da5cacec16baa080e1871f2153b32591d4b",
+      "post_sha256": "eb238e78528ce6b7afdf45edd2c106223501bb7e013c9681352a1394c245b3b7",
       "anchors": [
         "def abort_request(self, recv_req: AbortReq)",
         "Abort running request",
-        "retract_reqs = [r for r in self.running_batch.reqs if not r.finished()]"
+        "retract_reqs = [r for r in self.running_batch.reqs if not r.finished()]",
+        "def continue_generation(self, recv_req: ContinueGenerationReqInput)"
       ],
       "marker": "q38-engine:runtime-lifecycle-abort",
-      "reason": "Drain Q38 request state on operator abort and pause/retract before SGLang reuses the request or state slot.",
+      "reason": "Drain Q38 request state on operator abort and pause/retract, and avoid the unsafe continue-time allocator flush while overlap/rebootstrap CUDA work is live.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
       "rollback": "Use the previous immutable image; never edit a serving container."
     }

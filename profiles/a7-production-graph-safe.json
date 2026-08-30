@@ -1,0 +1,16 @@
+{
+  "name": "a7-production-graph-safe",
+  "description": "Native-256K production candidate: FP8/NEXTN/radix with decode graphs limited to C1-C5 until the C6 graph state fault is fixed.",
+  "context_length": 262144,
+  "max_running_requests": 28,
+  "mem_fraction_static": 0.82,
+  "chunked_prefill_size": 1024,
+  "decode_graph": true,
+  "cuda_graph_bs_decode": [1, 2, 3, 4, 5],
+  "cuda_graph_extend_to_max": false,
+  "speculative": true,
+  "radix_reuse": true,
+  "target_kv_cache": "fp8_e4m3",
+  "draft_kv_cache": "fp8_e4m3",
+  "metadata": {"stage": "production-graph-safe", "allow_yarn": false, "graph_c6": "eager-fallback"}
+}

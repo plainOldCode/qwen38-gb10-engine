@@ -17,8 +17,10 @@ framework in its first release. It is a pinned SGLang distribution with
 independently maintained kernels, a fail-closed patch queue, deterministic
 test fixtures, and operational audit tooling.
 
-Correctness precedes speed. A profile that is fast but can silently emit token
-ID 0 is not a release candidate.
+Correctness precedes speed. A profile that is fast but can silently emit a
+repeated token-ID-0 run (the historical `!!!!!!!!` signature) is not a release
+candidate. A single ID `0` is valid `!` punctuation for the pinned tokenizer
+and must remain observable without being misclassified as corruption.
 
 ## 2. Fixed decisions
 
@@ -48,9 +50,11 @@ be blocked, but they do not delay the native-256K text-and-tools release.
 
 Hermes agent requests can enter a loop that streams `!!!!!!!!` while the
 server remains alive and returns HTTP 200. The Qwen tokenizer maps token ID 0
-to `!`. Inspection established that the engine had already produced token IDs
-`0, 0, 0, ...` before reasoning or tool-call parsing. The parser only places
-the corrupt text into `reasoning_content`; it does not create the corruption.
+to `!`, so an isolated zero can be ordinary sentence punctuation. Inspection
+of the incident established that the engine had already produced a consecutive
+run of token IDs `0, 0, 0, ...` before reasoning or tool-call parsing. The
+parser only places the corrupt text into `reasoning_content`; it does not
+create the corruption.
 
 Thinking plus tools stresses the affected path because it combines long
 decode, QSA/GDN state retention, repeated NEXTN draft/target verification,
@@ -163,7 +167,7 @@ the accepted prefix, then release or invalidate. Request compaction changes only
 the row-to-slot map. It never changes ownership of persistent state.
 
 Normal completion can retain a validated prefix lineage. Disconnect, abort,
-retract, graph mismatch, token-zero detection, or failed verification invalidates
+retract, graph mismatch, repeated-zero detection, or failed verification invalidates
 all staged draft state before the slot may be reused. Restores require matching
 prefix fingerprint, length, slot generation, and state epoch.
 
@@ -216,8 +220,10 @@ capacity, and effective GDN state slots independently.
 ### 5.6 Raw-token canary and quarantine
 
 Observe token IDs before detokenization and before reasoning/tool parsing. For
-this exact tokenizer, token ID 0 during normal generation is a corruption
-canary. On detection:
+this exact tokenizer, a consecutive run of token ID 0 during normal
+generation is the repeated-bang corruption canary. An isolated ID 0 is valid
+punctuation and is recorded for provenance but does not quarantine the request.
+On detection:
 
 1. preserve the first divergent token, logits/logprobs when enabled, request
    metadata, cache lineage, graph bucket, and both-rank logs;
@@ -271,7 +277,10 @@ Non-secret settings live in versioned profile files. Secrets remain in the
 environment. Profile resolution is printed in normalized, redacted form before
 launch. The initial profiles are `a0-oracle`, `a1-nextn-eager`,
 `a2-target-graph`, `a3-nextn-graph`, `a4-nextn-radix-eager`,
-`a5-production-fp8`, and `a6-nvfp4-kv-experimental`.
+`a5-production-fp8`, `a6-nvfp4-kv-experimental`, and the graph-safe
+`a7-production-graph-safe` fallback. A7 keeps the production FP8/NEXTN/radix
+settings but limits CUDA-Graph decode buckets and uses eager fallback above
+the validated boundary until the C6/compaction interaction is fixed.
 
 SGLang's pause, continue, abort, flush, health, load, and metrics controls remain
 available behind the operator interface. A paused server is reported separately
@@ -325,6 +334,7 @@ recorded.
 | A4 | off | on | on | FP8 | Prefix/GDN lifetime without graph |
 | A5 | on | on | on | FP8 | Intended production path |
 | A6 | on | on | on | NVFP4 | KV-format experiment after A5 closes |
+| A7 | capped C1--C5 | on | on | FP8 | Graph-safe production fallback; eager above C5 |
 
 All arms keep weights, prompts, tokenized lengths, seed, sampling, topology,
 clock, NCCL, and scheduling fixed unless that factor is the named variable.
@@ -340,7 +350,7 @@ clock, NCCL, and scheduling fixed unless that factor is the named variable.
 3. extend it with at least a 99% prefix hit;
 4. stagger fresh approximately 33K requests so decode transitions C1 to C2 to
    C1 when one member completes;
-5. repeat 100 cycles or stop at the first raw-token divergence.
+5. repeat 100 cycles or stop at the first repeated-zero raw-token divergence.
 
 Variants cover normal completion, disconnect, abort, retract, immediate retry,
 cache eviction, C4-to-C1, effective-max-to-C1, and tracking/page boundaries.
@@ -364,7 +374,8 @@ SHA-256, tokenizer version, and exact token count for reproducibility.
 
 The native-256K release requires:
 
-- zero token-ID-0 output and zero repeated-`!` loops;
+- zero-token anomaly output (a single ID `0` is valid `!` punctuation in the
+  pinned tokenizer) and zero repeated-`!` loops;
 - exact integer metadata/state ownership and no rank disagreement;
 - expected structured tool calls with thinking enabled;
 - no NaN/Inf or silent HTTP-200 corruption;

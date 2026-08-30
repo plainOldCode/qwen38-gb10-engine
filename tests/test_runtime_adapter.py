@@ -2,24 +2,38 @@ from __future__ import annotations
 
 import unittest
 import json
+import os
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from engine.q38_gb10.errors import StateError
 from engine.q38_gb10.runtime import EngineRuntime
 from runtime.launcher import endpoint_status
+from runtime.sglang_adapter import Q38SGLangAdapter
 
 
 class RuntimeAdapterTests(unittest.TestCase):
     def test_raw_zero_quarantines_owned_lineage(self):
         runtime = EngineRuntime(state_capacity=1)
         runtime.begin_request("r1", prefix="p", prefix_length=1)
-        observation = runtime.observe_raw_tokens("r1", [4, 0, 8], metadata={"bucket": 1})
+        observation = runtime.observe_raw_tokens("r1", [4, 0, 0, 0, 8], metadata={"bucket": 1})
         self.assertTrue(observation.corrupted)
         self.assertEqual(runtime.state.occupancy()["quarantined"], 1)
         with self.assertRaises(StateError):
             runtime.complete("r1")
         runtime.drain("r1")
         self.assertEqual(runtime.state.occupancy()["free"], 1)
+
+    def test_adapter_forces_future_radix_misses_after_canary(self):
+        req = SimpleNamespace(rid="r1", origin_input_ids=[11, 12], set_finish_with_abort=lambda message: None)
+        with patch.dict(
+            "os.environ",
+            {"Q38_FORCE_RADIX_MISS_ON_CANARY": "1"},
+            clear=False,
+        ):
+            adapter = Q38SGLangAdapter(state_capacity=1)
+            adapter.observe(req, [0, 0, 0], phase="decode")
+            self.assertEqual(os.environ.get("SGLANG_RADIX_FORCE_MISS"), "1")
 
     def test_graph_mismatch_is_counted_as_eager_fallback(self):
         runtime = EngineRuntime(state_capacity=1)
@@ -32,7 +46,7 @@ class RuntimeAdapterTests(unittest.TestCase):
         runtime = EngineRuntime(state_capacity=1)
         runtime.begin_request("r1", prefix="p", prefix_length=1)
         runtime.observe_raw_tokens("r1", [4, 8])
-        runtime.observe_raw_tokens("r1", [7, 0, 9])
+        runtime.observe_raw_tokens("r1", [7, 0, 0, 0, 9])
         self.assertEqual(runtime.snapshot()["canary"]["first_divergence"]["first_zero_index"], 1)
 
     def test_snapshot_graph_payload_is_json_safe(self):

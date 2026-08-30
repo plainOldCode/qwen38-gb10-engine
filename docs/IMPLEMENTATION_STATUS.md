@@ -26,9 +26,11 @@ automation slice described by M0–M5:
   oracle across prefill, decode, verify, GQA, MQA, page, and batch boundaries;
 * `runtime/sglang_adapter.py` is wired into the vendor
   `batch_result_processor.py` at the pre-detokenization prefill/decode
-  boundaries. A zero/non-finite raw token is fail-closed: generated IDs are
-  not appended, the request is aborted, and its radix-cache insertion is
-  skipped. The patch is applied atomically and verified by post-image SHA.
+  boundaries. A repeated zero-token run or non-finite raw result is
+  fail-closed: generated IDs are not appended, the request is aborted, and its
+  radix-cache insertion is skipped. Isolated ID `0` is recorded but allowed
+  because it is valid `!` punctuation in the pinned tokenizer. The patch is
+  applied atomically and verified by post-image SHA.
 * `evals/lifecycle_matrix.py`, `stream_smoke.py`, and `tool_call_smoke.py`
   cover the API/lifecycle/tool contracts without mutating a server by default;
 * `throughput_energy.py` records C1/C2/C4/C6 raw rows, provider metric deltas,
@@ -48,7 +50,7 @@ automation slice described by M0–M5:
 * `scripts/clock_guard.py`, `mtu_guard.py`, `nccl_report.py`, and
   `collect_artifacts.py` provide read-only paired-node evidence with
   redaction, strict source/runtime parity, and preserved failure artifacts;
-* `q38-engine serve --profile ... --direct` builds all A0–A6 two-node argv
+* `q38-engine serve --profile ... --direct` builds all A0–A7 two-node argv
   variants, preflights model/image/NCCL/paired image identity/clock/MTU state,
   keeps API keys out of generated SSH/Docker argv, and the compatibility
   wrapper refuses legacy mappings that cannot express their isolation.
@@ -292,3 +294,93 @@ image passes the in-image unit suite (129 tests, two live tests skipped), and
 its source payload inventory matches across both nodes. It will be promoted
 only after the active soak is preserved and the new image receives its own
 post-change correctness/performance evidence.
+
+## 2026-08-30 raw-canary9 restart and corrected performance audit
+
+With the operator's explicit approval, only the two repository-owned Q38
+containers were stopped and relaunched from the rebuilt
+`qwen38-gb10-engine:raw-canary9` image (`sha256:02cde4e44bcf7a5dca46e59c566a6069a312fbca66ee99ef46c5656f5f8d225e`).
+The paired head/worker image IDs and source inventories match; the legacy
+DeepSeek and Mia Qwen containers remain stopped and untouched. Readiness
+checks report native `max_model_len=262144`, FP8 E4M3 target/draft KV,
+NEXTN 3/1/4, QSA/GDN Triton routes, runtime NCCL 2.30.7, CX7 MTU 9000, and
+the intentional 2000 MHz cap (observed 1982/1969 MHz).
+
+The corrected streaming harness now treats an SSE `error` event after an HTTP
+200 response as a failed request and requires both a `finish_reason` and the
+`[DONE]` sentinel. Tool smoke, thinking-disabled stream smoke, three-cycle
+BANG, four-shape warmup/cache postconditions, and the non-destructive lifecycle
+matrix all pass on raw-canary9 (zero non-finite values). The first corrected
+throughput run is **not** release evidence: it found explicit fail-closed
+`Q38 raw token canary detected token id 0` SSE errors in C1 (1/3 trials), C2
+(2/3), C4 (2/3), and C6 (3/3). The failed artifact and paired logs are kept
+under `/tmp/q38-evidence-v3/raw-canary9-throughput-failure`.
+
+The logs also show that after the first detection Q38 quarantines its CPU-side
+prefix lineage while SGLang can still report the same 256-token radix hit to
+subsequent requests. This is a containment gap, not a correctness pass: the
+next work item is to make cache matching honor the quarantine and to isolate
+the remaining cold/unique-prompt speculation failures. The runtime allocator
+also caps effective `max_running_requests` at 6 despite the configured 28
+because the current Mamba state pool reserves five float32 state slots per
+request. M6 and M7 therefore remain open.
+
+## 2026-08-30 raw-canary10 through raw-canary13 lifecycle correction
+
+The tokenizer review changed the raw-token rule.  ID `0` maps to ordinary `!`
+punctuation, and raw-canary10 forensic runs showed isolated zeros immediately
+before `<|im_end|>` in otherwise valid completions.  `RawTokenCanary` now
+records every zero position and run length, but quarantines only a consecutive
+run of at least three (configurable with `Q38_ZERO_RUN_THRESHOLD`).  A5
+raw-canary11 C6 then reproduced the real fault as a repeated zero run; with the
+guard disabled, the same arm produced long `!!!!!!!!!!!!!!!!` output.  A0,
+A1, and A4 guard-off isolation remained stable, narrowing the remaining issue
+to the decode-graph/state interaction rather than treating punctuation as a
+failure.
+
+The graph-safe A7 profile (`a7-production-graph-safe`) was built with FP8 KV,
+NEXTN 3/1/4, radix reuse, and decode graph buckets C1--C5 only.  Its C6
+throughput and BANG probes were finite, but a tracking-boundary C1 request still
+entered a repeated zero run while a CUDA graph was active.  The raw IDs were
+captured at positions 0--3 and the request failed closed with HTTP 400 while
+the server stayed healthy.  A4 (`a4-nextn-radix-eager`) was therefore selected
+as the running fallback: its tracking-boundary probe and complete
+non-destructive lifecycle matrix pass without decode graphs.  A7 remains a
+diagnostic candidate, not a production release profile.
+
+The raw-canary13 image (`sha256:6d26e1b70408ec89406230a6b9665ee7d488c4a697383d2869dda0176bd60d51`)
+contains an additional lifecycle guard.  SGLang's `continue_generation`
+allocator `torch.cuda.empty_cache()` is skipped by default while overlap or
+rebootstrap work may still be in flight (`Q38_ALLOW_CONTINUE_EMPTY_CACHE=0`);
+the old behavior is an explicit forensic opt-in only.  The lifecycle harness
+now probes health after every control and rejects an HTTP-200 control if the
+server subsequently dies.  This caught the raw-canary12 A7 retract crash
+(CUDA illegal memory access on both ranks) and prevents a false lifecycle pass.
+With raw-canary13, the A7 single-retract recovery stayed healthy, while the A4
+full non-destructive matrix passed normal completion, disconnect, retract,
+immediate retry, C4-to-C1, effective-max-to-C1, tracking, and page boundaries;
+abort-all and cache-flush remain intentionally skipped.
+
+The current A4 service is ready on both Sparks with the paired raw-canary13
+image, native `max_model_len=262144`, FP8 E4M3 target/draft KV, runtime NCCL
+2.30.7, CX7 MTU 9000, and the intentional 2000 MHz cap.  Exact live evidence
+is recorded under `.cache/q38-engine/triton/q38-evidence-v3/` and includes:
+
+* BANG-001 thinking+tools 3/3 cycles at exact 120000-token prompts, exact
+  response counts, raw IDs observable, zero repeated-run detections, and zero
+  non-finite values;
+* deterministic thinking-enabled tool smoke (the expected
+  `lookup_release_note(component=qwen38)` call, 81 completion tokens) and
+  thinking-disabled SSE smoke (`READY`, finish `stop`, done sentinel) passing;
+* the A4 non-destructive lifecycle artifact under
+  `/tmp/q38-evidence-v3/raw-canary13-a4-lifecycle` with all enabled cases
+  passing and post-control health retained.
+
+The current A4 throughput artifact is deliberately not release evidence: the
+host-side run used a four-character prompt-length estimate (`prompt_token_count_exact=false`)
+and the in-container exact run produced no trials because the worker SSH
+known-host check failed.  Its diagnostic medians were C1/C2/C4/C6 aggregate
+25.81/38.98/60.31/79.12 tok/s and 0.962/1.327/2.101/2.538 tokens/J.  An exact
+paired-node throughput run is still required.  The eight-hour native-256K soak,
+complete QSA optimized/reference matrix, and DeepSeek-relative C1/C4/C6
+throughput and tokens/J gates remain open; M6 and M7 are not closed.

@@ -211,6 +211,43 @@ from sglang.srt.managers.scheduler_input_blocker import SchedulerInputBlocker
         if retract_reqs:
 """,
     ),
+    (
+        """    def continue_generation(self, recv_req: ContinueGenerationReqInput):
+        if recv_req.torch_empty_cache:
+            before_mb = torch.cuda.memory_reserved() / (1024 * 1024)
+            torch.cuda.empty_cache()
+            after_mb = torch.cuda.memory_reserved() / (1024 * 1024)
+            logger.info(
+                f"[continue_generation] torch.cuda.empty_cache() called: "
+                f"reserved {before_mb:.1f} MB -> {after_mb:.1f} MB "
+                f"(freed {before_mb - after_mb:.1f} MB)"
+            )
+""",
+        """    def continue_generation(self, recv_req: ContinueGenerationReqInput):
+        if recv_req.torch_empty_cache:
+            # Q38 retract resumes can have an overlap result-copy event and a
+            # rebootstrap prefill queued on different CUDA streams. Calling
+            # empty_cache here releases allocator blocks while that work is
+            # still live and has reproduced an illegal-memory-access crash in
+            # the next decode result. Keep the API flag observable, but make
+            # the safe behavior the default; an explicitly documented forensic
+            # run may opt back in before the scheduler process starts.
+            if os.environ.get("Q38_ALLOW_CONTINUE_EMPTY_CACHE", "0") == "1":
+                before_mb = torch.cuda.memory_reserved() / (1024 * 1024)
+                torch.cuda.empty_cache()
+                after_mb = torch.cuda.memory_reserved() / (1024 * 1024)
+                logger.warning(
+                    f"[continue_generation] Q38 forensic empty_cache allowed: "
+                    f"reserved {before_mb:.1f} MB -> {after_mb:.1f} MB "
+                    f"(freed {before_mb - after_mb:.1f} MB)"
+                )
+            else:
+                logger.info(
+                    "[continue_generation] Q38 skipped torch.cuda.empty_cache "
+                    "while overlap/rebootstrap work may still be in flight"
+                )
+""",
+    ),
 )
 
 

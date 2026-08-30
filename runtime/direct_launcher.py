@@ -195,6 +195,29 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "TORCH_NCCL_DEBUG_INFO_TEMP_FILE": "/root/.triton/comm_lib_trace_rank_",
         "TORCH_NCCL_DEBUG_INFO_PIPE_FILE": "/tmp/fr_dump_pipe_",
         "Q38_PROFILE": "",
+        # These controls are intentionally explicit in the generated launch
+        # plan.  The raw-token guard remains enabled by default; operators may
+        # disable it only for a documented, isolated forensics run so the
+        # unfiltered provider token stream can be compared with the guard.
+        "Q38_RAW_TOKEN_CANARY": os.environ.get("Q38_RAW_TOKEN_CANARY", "1"),
+        "Q38_ZERO_TOKEN_ID": os.environ.get("Q38_ZERO_TOKEN_ID", "0"),
+        # ID 0 is a valid ``!`` token in the pinned tokenizer.  Only a
+        # consecutive run is treated as the historical repeated-bang fault;
+        # isolated sentence-ending punctuation is recorded but allowed.
+        "Q38_ZERO_RUN_THRESHOLD": os.environ.get("Q38_ZERO_RUN_THRESHOLD", "3"),
+        # A token-zero detection invalidates the affected lineage.  The
+        # scheduler's dynamic radix kill switch is enabled by default so a
+        # quarantined CPU-side prefix can never continue to serve a stale hit.
+        "Q38_FORCE_RADIX_MISS_ON_CANARY": os.environ.get(
+            "Q38_FORCE_RADIX_MISS_ON_CANARY", "1"
+        ),
+        # SGLang's continue endpoint requests an allocator flush by default.
+        # The Q38 lifecycle patch skips that flush while overlap/rebootstrap
+        # CUDA work may still be in flight; opt-in is reserved for a forensic
+        # run and is intentionally not enabled by production launches.
+        "Q38_ALLOW_CONTINUE_EMPTY_CACHE": os.environ.get(
+            "Q38_ALLOW_CONTINUE_EMPTY_CACHE", "0"
+        ),
     }
 
 

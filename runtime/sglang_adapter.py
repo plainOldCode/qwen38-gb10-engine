@@ -73,12 +73,20 @@ class GuardResult:
     token_ids: tuple[int, ...]
     corrupted: bool
     zero_positions: tuple[int, ...]
+    anomaly_positions: tuple[int, ...]
 
 
 class Q38SGLangAdapter:
     """Bridge SGLang request/result callbacks to the Q38 runtime hook."""
 
-    def __init__(self, *, state_capacity: int, zero_token_id: int = 0, enabled: bool = True):
+    def __init__(
+        self,
+        *,
+        state_capacity: int,
+        zero_token_id: int = 0,
+        zero_run_threshold: int = 3,
+        enabled: bool = True,
+    ):
         if state_capacity < 1:
             raise ValueError("state_capacity must be positive")
         self.enabled = bool(enabled)
@@ -87,12 +95,25 @@ class Q38SGLangAdapter:
                 profile=os.environ.get("Q38_PROFILE", "a5-production-fp8"),
                 state_capacity=state_capacity,
                 zero_token_id=zero_token_id,
+                zero_run_threshold=zero_run_threshold,
             )
         )
-        self.fallback_canary = RawTokenCanary(zero_token_id=zero_token_id)
+        self.fallback_canary = RawTokenCanary(
+            zero_token_id=zero_token_id,
+            zero_run_threshold=zero_run_threshold,
+        )
         self._started: dict[str, bool] = {}
         self._lock = threading.RLock()
         self.capacity_warnings = 0
+        # SGLang's radix matcher reads this environment-backed kill switch on
+        # every match.  Once a raw token canary fires, forcing future matches to
+        # miss closes the gap between the CPU-side lineage quarantine and the
+        # provider's cache tree.  It is deliberately opt-out for forensic
+        # experiments only; production keeps the safe default.
+        self.force_radix_miss_on_canary = _env_bool(
+            "Q38_FORCE_RADIX_MISS_ON_CANARY", True
+        )
+        self._radix_miss_forced = False
 
     @classmethod
     def from_environment(cls) -> "Q38SGLangAdapter":
@@ -105,9 +126,14 @@ class Q38SGLangAdapter:
             zero_token_id = int(os.environ.get("Q38_ZERO_TOKEN_ID", "0"))
         except ValueError:
             zero_token_id = 0
+        try:
+            zero_run_threshold = int(os.environ.get("Q38_ZERO_RUN_THRESHOLD", "3"))
+        except ValueError:
+            zero_run_threshold = 3
         return cls(
             state_capacity=max(capacity, 1),
             zero_token_id=max(zero_token_id, 0),
+            zero_run_threshold=max(zero_run_threshold, 1),
             enabled=_env_bool("Q38_RAW_TOKEN_CANARY", True),
         )
 
@@ -160,23 +186,26 @@ class Q38SGLangAdapter:
             metadata["cached_tokens"] = int(cached_tokens)
 
         if not self.enabled:
-            return GuardResult(rid, str(phase), ids, False, ())
+            return GuardResult(rid, str(phase), ids, False, (), ())
 
         started = self._ensure_started(req, rid, metadata)
         if started:
             result = self.hook.raw_token_ids(rid, ids, metadata=metadata)
             corrupted = bool(result["corrupted"])
             zero_positions = tuple(int(value) for value in result["zero_positions"])
+            anomaly_positions = tuple(int(value) for value in result.get("anomaly_positions", ()))
         else:
             observation = self.fallback_canary.observe(rid, ids, metadata=metadata)
             corrupted = observation.corrupted
             zero_positions = observation.zero_positions
+            anomaly_positions = observation.anomaly_positions
 
         if corrupted:
+            self._force_radix_miss_after_canary()
             message = (
-                "Q38 raw token canary detected token id "
-                f"{self.hook.runtime.canary.zero_token_id}; refusing to append generated IDs "
-                f"(phase={phase}, positions={list(zero_positions)})"
+                "Q38 raw token canary detected repeated token id "
+                f"{self.hook.runtime.canary.zero_token_id} loop; refusing to append generated IDs "
+                f"(phase={phase}, positions={list(anomaly_positions)})"
             )
             setter = getattr(req, "set_finish_with_abort", None)
             if callable(setter):
@@ -194,7 +223,29 @@ class Q38SGLangAdapter:
                 # safer than allowing an unvalidated ID into the parser.
                 raise RuntimeError(message)
             logger.error("%s rid=%s", message, rid)
-        return GuardResult(rid, str(phase), ids, corrupted, zero_positions)
+        return GuardResult(rid, str(phase), ids, corrupted, zero_positions, anomaly_positions)
+
+    def _force_radix_miss_after_canary(self) -> None:
+        """Disable future radix hits after the first raw-token divergence.
+
+        ``SGLANG_RADIX_FORCE_MISS`` is a dynamic ``EnvBool`` in the pinned
+        SGLang tree, so changing it here affects the scheduler process without
+        requiring a restart.  The operation is idempotent and process-local;
+        each tensor-parallel scheduler rank independently enters the same safe
+        mode when it observes the corrupted result.
+        """
+
+        if not self.force_radix_miss_on_canary:
+            return
+        with self._lock:
+            if self._radix_miss_forced:
+                return
+            os.environ["SGLANG_RADIX_FORCE_MISS"] = "1"
+            self._radix_miss_forced = True
+        logger.critical(
+            "Q38 raw-token containment enabled SGLANG_RADIX_FORCE_MISS=1; "
+            "future radix prefix matches are disabled until process restart"
+        )
 
     def finish(self, req: Any) -> None:
         rid = _request_id(req)

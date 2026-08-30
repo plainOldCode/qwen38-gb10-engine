@@ -30,7 +30,7 @@ class RuntimeHookTests(unittest.TestCase):
     def test_raw_zero_is_quarantined_before_parser(self):
         hook = Q38RuntimeHook(HookConfig(profile="test", state_capacity=1))
         hook.request_start("r1", prefix="stable", prefix_length=1)
-        result = hook.raw_token_ids("r1", [4, 0, 8], metadata={"graph_bucket": 2})
+        result = hook.raw_token_ids("r1", [4, 0, 0, 0, 8], metadata={"graph_bucket": 2})
         self.assertTrue(result["corrupted"])
         self.assertEqual(hook.snapshot()["state"]["occupancy"]["quarantined"], 1)
         with self.assertRaises(StateError):

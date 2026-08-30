@@ -36,7 +36,7 @@ python3 scripts/nccl_report.py --worker-ssh gx10-02@192.168.100.11
 ```
 
 `serve --dry-run` is safe and prints the normalized, redacted launch plan.
-The standalone `--direct` launcher now expresses all A0–A6 isolation
+The standalone `--direct` launcher now expresses all A0–A7 isolation
 dimensions, verifies the model/image/NCCL paths, and (unless explicitly
 skipped) checks the 2000 MHz cap on both nodes before starting. It also enables
 the paired-rank PyTorch NCCL flight recorder and persists dump files in the
@@ -51,7 +51,9 @@ environment value to SGLang's `--api-key` flag inside each container without
 putting the secret in generated Docker/SSH argv.
 
 The harness is intentionally external to SGLang. It does not flush caches or
-restart a server, and it stops at the first provider-exposed raw token ID 0.
+restart a server, and it stops at the first provider-exposed repeated raw
+token-ID-0 run. An isolated ID `0` is valid `!` punctuation for the pinned
+tokenizer and is recorded rather than treated as corruption.
 When the API does not expose token IDs, the artifact records that limitation
 instead of treating detokenized `!` text as proof of a raw-token event.
 Release evidence also requires exact prompt/provider token-count parity,

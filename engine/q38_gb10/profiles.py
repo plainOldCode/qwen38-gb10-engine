@@ -36,6 +36,7 @@ PROFILES = (
     "a4-nextn-radix-eager",
     "a5-production-fp8",
     "a6-nvfp4-kv-experimental",
+    "a7-production-graph-safe",
 )
 
 
@@ -77,6 +78,7 @@ class EngineProfile:
     mamba_track_interval: int = 64
     mamba_full_memory_ratio: float | None = 0.30
     cuda_graph_bs_decode: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16)
+    cuda_graph_extend_to_max: bool = True
     allow_auto_truncate: bool = False
     enable_metrics: bool = True
     enable_cache_report: bool = True
@@ -119,12 +121,13 @@ class EngineProfile:
         if not self.decode_graph:
             return ()
         buckets = list(dict.fromkeys(int(value) for value in self.cuda_graph_bs_decode if int(value) > 0))
-        top = max(buckets, default=0)
-        for candidate in (20, 24, 28, 32, 40, 48):
-            if top < candidate < self.max_running_requests:
-                buckets.append(candidate)
-        if self.max_running_requests > top:
-            buckets.append(self.max_running_requests)
+        if self.cuda_graph_extend_to_max:
+            top = max(buckets, default=0)
+            for candidate in (20, 24, 28, 32, 40, 48):
+                if top < candidate < self.max_running_requests:
+                    buckets.append(candidate)
+            if self.max_running_requests > top:
+                buckets.append(self.max_running_requests)
         return tuple(dict.fromkeys(sorted(buckets)))
 
     def validate(self) -> "EngineProfile":
@@ -147,6 +150,8 @@ class EngineProfile:
             raise ProfileError("mem_fraction_static must be in [0.1, 0.99]")
         if isinstance(self.chunked_prefill_size, bool) or not isinstance(self.chunked_prefill_size, int) or self.chunked_prefill_size < 1:
             raise ProfileError("chunked_prefill_size must be positive")
+        if not isinstance(self.cuda_graph_extend_to_max, bool):
+            raise ProfileError("cuda_graph_extend_to_max must be a boolean")
         if isinstance(self.max_running_requests, bool) or not isinstance(self.max_running_requests, int) or self.max_running_requests < 1:
             raise ProfileError("max_running_requests must be positive")
         if self.state_slot_capacity is not None and (
@@ -253,6 +258,7 @@ class EngineProfile:
             "mamba_track_interval": self.mamba_track_interval,
             "mamba_full_memory_ratio": self.mamba_full_memory_ratio,
             "cuda_graph_bs_decode": list(self.effective_cuda_graph_buckets),
+            "cuda_graph_extend_to_max": self.cuda_graph_extend_to_max,
             "allow_auto_truncate": self.allow_auto_truncate,
             "enable_metrics": self.enable_metrics,
             "enable_cache_report": self.enable_cache_report,

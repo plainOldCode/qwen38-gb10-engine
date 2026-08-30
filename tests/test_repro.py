@@ -71,7 +71,7 @@ class ReproTests(unittest.TestCase):
     def test_early_divergence_writes_completed_cycle_count(self):
         class FakeClient:
             def complete(self, messages, *, thinking, tools, max_tokens):
-                return {"token_ids": [0], "completion_tokens": 1, "elapsed_s": 0.01}
+                return {"token_ids": [0, 0, 0], "completion_tokens": 3, "elapsed_s": 0.01}
 
         with tempfile.TemporaryDirectory() as directory:
             result = run(
