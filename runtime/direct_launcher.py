@@ -230,6 +230,13 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "SGLANG_SANITIZE_NAN_LOGITS": os.environ.get(
             "SGLANG_SANITIZE_NAN_LOGITS", "1"
         ),
+        # The async invariant probe is normally disabled for serving.  Allow
+        # an explicitly requested diagnostic launch to surface the first
+        # device-side NaN at its originating synchronization boundary instead
+        # of reducing it to the sampler's token-ID-0 containment signal.
+        "SGLANG_ENABLE_ASYNC_ASSERT": os.environ.get(
+            "SGLANG_ENABLE_ASYNC_ASSERT", "0"
+        ),
         # Forensic graph-isolation switches. They are off for normal serving;
         # a diagnostic run may enable one to separate target-verify and
         # draft-decode graph paths without changing a production profile.
