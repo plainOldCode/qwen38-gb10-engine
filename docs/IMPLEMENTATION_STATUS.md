@@ -544,3 +544,13 @@ been exercised, so patch 005/006 contain the symptom but do not establish the
 remaining graph/eager batch-state root cause.  M6 (eight-hour native-256K
 correctness and no recurrence) and M7 (Hermes C1 ≥40 tok/s plus DeepSeek-
 beating C1/C4/C6 throughput and tokens/J) remain open.
+
+After evidence capture, both Q38 v4 containers were restarted to clear the
+process-local quarantine latch.  The clean service is again ready at
+`/health`, advertises native `max_model_len=262144`, and passed the final
+stream and exact structured-tool probes (the latter with a sufficient
+128-token completion budget) under
+`/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-final-stream/` and
+`/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-final-tool128/`.  These are
+readiness checks only; they do not convert the failed soak or throughput run
+into release evidence.
