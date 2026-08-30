@@ -1029,3 +1029,16 @@ boundary, but it does not close M6: the native-256K mixed eight-hour soak,
 full lifecycle/recovery matrix, post-ready JIT audit, and Hermes C1 check are
 still required. M7 remains open until the identical DeepSeek C1/C4/C6
 throughput and tokens/J thresholds are exceeded.
+
+The first v9 A7 mixed-soak attempt then reproduced the incident at the second
+traffic class. The initial 260K native thinking/tools cycle completed with
+four finite responses; the following `190k-prefix-extension` cycle logged a
+sampler `next_token_logits` NaN and four repeated raw token-ID-0 runs, which
+the guard rejected with HTTP 400. The exact-tokenizer artifact and paired rank
+logs are preserved under `/tmp/q38-evidence-v5/v9-a7-soak-failure/`. This
+confirms that serialized prefill plus the QSA finite-normalizer guard contains
+the bounded BANG workload but does not yet repair the longer native-context
+state/graph transition. The soak harness now accepts an externally captured
+paired clock/MTU report (`--hardware-preflight-report`) so future container
+runs do not require mounting SSH credentials; the host report for this attempt
+is `/tmp/q38-evidence-v5/v9-a7-host-preflight/paired-preflight.json`.
