@@ -16,6 +16,7 @@ from patches.apply_runtime import (
     HYBRID_LINEAR_REPLACEMENTS,
     GRAPH_BUFFER_REPLACEMENTS,
     MAMBA_RADIX_REPLACEMENTS,
+    QSA_PREFILL_REPLACEMENTS,
     QSA_VARLEN_REPLACEMENTS,
 )
 
@@ -153,6 +154,56 @@ class PatchTests(unittest.TestCase):
         self.assertIn("q38-engine:qsa-empty-kv-finite", updated)
         self.assertIn("valid = (kv_end > kv_start) & (running_sum > 0.0)", updated)
         self.assertIn("output = tl.where(finite & valid, output, 0.0)", updated)
+
+    def test_qsa_prefill_zero_normalizer_is_finite_and_marked(self):
+        before_dense, after_dense = QSA_PREFILL_REPLACEMENTS[0]
+        before_chunk, after_chunk = QSA_PREFILL_REPLACEMENTS[1]
+        original = (
+            "@triton.jit\n"
+            "def sparse_gqa_fwd_interface_triton():\n"
+            "    normalizer = tl.zeros([BLOCK_M], tl.float32)\n"
+            + before_dense
+            + "@triton.jit\n"
+            "def sparse_gqa_fwd_interface_triton_ck():\n"
+            "    normalizer = tl.zeros([BLOCK_M], tl.float32)\n"
+            + before_chunk
+        )
+        updated = original
+        self.assertEqual(updated.count(before_dense), 1)
+        self.assertEqual(updated.count(before_chunk), 1)
+        updated = updated.replace(before_dense, after_dense, 1)
+        updated = updated.replace(before_chunk, after_chunk, 1)
+        self.assertEqual(updated.count("q38-engine:qsa-prefill-finite"), 2)
+        self.assertIn("valid = normalizer > 0.0", updated)
+        self.assertIn("output = tl.where(valid[:, None] & finite, output, 0.0)", updated)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "sparse_attn.py"
+            target.write_text(original, encoding="utf-8")
+            spec = PatchSpec(
+                patch_id="013-test-qsa-prefill-finite",
+                kind="replace",
+                target=target.name,
+                expected_sha256=hashlib.sha256(original.encode()).hexdigest(),
+                post_sha256=hashlib.sha256(updated.encode()).hexdigest(),
+                anchors=(
+                    "def sparse_gqa_fwd_interface_triton",
+                    "def sparse_gqa_fwd_interface_triton_ck",
+                    "output = accumulator / normalizer[:, None]",
+                ),
+                marker="q38-engine:qsa-prefill-finite",
+                reason="unit test",
+                profiles=("a4-nextn-radix-eager",),
+                rollback="restore fixture",
+            )
+            result = apply_text_replacements(
+                spec, root, replacements=QSA_PREFILL_REPLACEMENTS
+            )
+            self.assertEqual(result["status"], "applied")
+            self.assertEqual(
+                hashlib.sha256(target.read_bytes()).hexdigest(), spec.post_sha256
+            )
 
     def test_graph_isolation_replacements_are_explicit_and_idempotent(self):
         draft_original = "".join(before for before, _ in DRAFT_WORKER_REPLACEMENTS)

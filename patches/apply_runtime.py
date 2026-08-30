@@ -28,6 +28,7 @@ SCHEDULER_TARGET = "python/sglang/srt/managers/scheduler.py"
 GRAPH_BUFFER_TARGET = "python/sglang/srt/model_executor/cuda_graph_buffer_registry.py"
 MAMBA_RADIX_TARGET = "python/sglang/srt/mem_cache/mamba_radix_cache.py"
 QSA_VARLEN_TARGET = "python/sglang/srt/layers/attention/qsa/sm121_varlen.py"
+QSA_SPARSE_TARGET = "python/sglang/srt/layers/attention/qsa/sparse_attn.py"
 DRAFT_WORKER_TARGET = "python/sglang/srt/speculative/eagle_worker_v2.py"
 EAGLE_UTILS_TARGET = "python/sglang/srt/speculative/eagle_utils.py"
 EAGLE_COMMON_TARGET = "python/sglang/srt/speculative/eagle_worker_common.py"
@@ -329,6 +330,68 @@ QSA_VARLEN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+QSA_PREFILL_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        """    output = accumulator / normalizer[:, None]
+    tl.store(
+        out
+        + query * so_m
+        + (head_start + offs_h[:, None]) * so_h
+        + offs_d[None, :] * so_d,
+        output,
+        mask=(offs_h < GROUP_SIZE)[:, None],
+    )""",
+        """    # q38-engine:qsa-prefill-finite
+    # A stale/empty sparse row has no valid selected KV, so the online
+    # softmax normalizer is zero.  Dividing the accumulator by zero creates
+    # NaN attention and can turn into the repeated token-ID-0 (`!`) stream.
+    # Keep this boundary finite and fail-closed for both dense and chunked
+    # prefill; the indexer/scheduler must still be investigated upstream.
+    valid = normalizer > 0.0
+    output = accumulator / tl.where(valid[:, None], normalizer[:, None], 1.0)
+    finite = (output == output) & (output != float(\"inf\")) & (output != -float(\"inf\"))
+    output = tl.where(valid[:, None] & finite, output, 0.0)
+    tl.store(
+        out
+        + query * so_m
+        + (head_start + offs_h[:, None]) * so_h
+        + offs_d[None, :] * so_d,
+        output,
+        mask=(offs_h < GROUP_SIZE)[:, None],
+    )""",
+    ),
+    (
+        """    output = accumulator / normalizer[:, None]
+    tl.store(
+        out
+        + query * so_m
+        + (group * GROUP_SIZE + offs_h[:, None]) * so_h
+        + offs_d[None, :] * so_d,
+        output,
+        mask=(offs_h < GROUP_SIZE)[:, None],
+    )""",
+        """    # q38-engine:qsa-prefill-finite
+    # A stale/empty sparse row has no valid selected KV, so the online
+    # softmax normalizer is zero.  Dividing the accumulator by zero creates
+    # NaN attention and can turn into the repeated token-ID-0 (`!`) stream.
+    # Keep this boundary finite and fail-closed for both dense and chunked
+    # prefill; the indexer/scheduler must still be investigated upstream.
+    valid = normalizer > 0.0
+    output = accumulator / tl.where(valid[:, None], normalizer[:, None], 1.0)
+    finite = (output == output) & (output != float(\"inf\")) & (output != -float(\"inf\"))
+    output = tl.where(valid[:, None] & finite, output, 0.0)
+    tl.store(
+        out
+        + query * so_m
+        + (group * GROUP_SIZE + offs_h[:, None]) * so_h
+        + offs_d[None, :] * so_d,
+        output,
+        mask=(offs_h < GROUP_SIZE)[:, None],
+    )""",
+    ),
+)
+
+
 DRAFT_WORKER_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     (
         "import contextlib\nimport logging\nimport time\n",
@@ -560,6 +623,7 @@ def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
         ("010-q38-speculative-state-hooks", EAGLE_COMMON_TARGET, EAGLE_COMMON_REPLACEMENTS),
         ("011-q38-speculative-target-commit", TARGET, SPECULATIVE_TARGET_COMMIT_REPLACEMENTS),
         ("012-q38-stable-mamba-state-slot", HYBRID_LINEAR_TARGET, HYBRID_LINEAR_REPLACEMENTS),
+        ("013-q38-qsa-prefill-finite", QSA_SPARSE_TARGET, QSA_PREFILL_REPLACEMENTS),
     )
     results: list[dict[str, object]] = []
     for patch_id, target, replacements in patch_plan:

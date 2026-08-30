@@ -974,3 +974,33 @@ keep M6 closed. The service remained healthy after containment and enabled the
 process-local radix force-miss latch. This is a new high-concurrency native
 prefill/verify reproducer for the upstream SGLang investigation; the v8 stable
 Mamba-slot patch is necessary but not sufficient.
+
+## 2026-08-31 QSA prefill finite-boundary containment (patch 013)
+
+The source investigation following the v8 soak failure identified a second,
+independent numerical boundary candidate in the pinned SGLang QSA
+implementation. Both sparse prefill Triton kernels in `qsa/sparse_attn.py`
+divided their online softmax accumulator by `normalizer[:, None]` without
+checking for an empty or invalid selected-KV row. A zero normalizer is a
+plausible direct path from stale QSA metadata to NaN attention, NaN target
+logits, and the raw token-ID-0 (`!`) loop. The original source digest is
+`3edcf41aefc3ae65df8ad616b1e03720fce2fdd8f9e4fed85d9d51f347c7e0f6`; the
+patched digest is
+`83a887a2c57ffd6ae78c18d2b7cfbb7e21aa19c56deefe62b06fd7b16a894455`.
+
+Downstream patch `013-q38-qsa-prefill-finite` now guards both dense and
+chunked prefill: invalid/zero-normalizer rows and non-finite output are stored
+as finite zero vectors. The patch queue unit tests pass (165 tests, 5 skips),
+Python bytecode compilation passes, and the patch is included in the next
+immutable image build. This is a fail-closed containment measure, not proof
+that the indexer or scheduler is correct; the generic ownership and upstream
+regression requirements are recorded in `docs/UPSTREAM_HANDOFF.md`.
+
+An A4 diagnostic process with `SGLANG_ENABLE_ASYNC_ASSERT=1` has so far passed
+48 mixed native-256K cycles (192 raw-token-observable responses, zero request
+errors, zero non-finite values, and zero zero-token detections) and remains an
+in-progress diagnostic soak. The added asynchronous device assertion may
+change timing, so it cannot close M6. A fresh production-like run without
+that diagnostic toggle is required after the v9 image is rebuilt; M6's
+eight-hour native-256K gate and M7's paired DeepSeek-relative throughput and
+tokens/J gates remain open.

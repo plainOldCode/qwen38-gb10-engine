@@ -186,3 +186,32 @@ slot translation, C1/C2 compaction, and the direct DFlash/DSpark callers. A
 long-context thinking/tools BANG loop should then remain finite with radix
 reuse enabled; a raw-token canary is useful integration evidence but is not a
 substitute for the slot-level test.
+
+## QSA prefill zero-normalizer candidate (patch 013, 2026-08-31)
+
+Inspection of the pinned `qsa/sparse_attn.py` found that both the dense
+`_sparse_gqa_prefill` Triton kernel and the chunked
+`_sparse_gqa_chunk_prefill` kernel ended with an unconditional
+`accumulator / normalizer[:, None]`. If a stale or invalid sparse-index row
+contains no selected KV, its online-softmax `normalizer` is zero. The divide
+then creates non-finite attention, which can propagate to target logits and
+the repeated raw token-ID-0 stream rendered as `!!!!!!`.
+
+Patch `013-q38-qsa-prefill-finite` adds a finite, fail-closed boundary to both
+kernels: zero-normalizer rows use a denominator of one and store zero output;
+rows whose result is NaN or infinity are also zeroed. The patch is anchored
+and digest-checked (`3edcf41a...c7e0f6` to
+`83a887a2...a894455`), and the repository fixture verifies that both kernel
+sites are changed exactly once. This protects the downstream service while
+preserving the existing canary/quarantine evidence path; it does not make an
+empty sparse row semantically correct.
+
+The generic fix belongs upstream in SGLang. The QSA indexer and scheduler
+must prevent invalid rows, carry a request/state epoch through concurrent
+prefill assembly and NEXTN verify, and reject or rebuild a batch when the
+epoch/lineage is stale. The upstream regression should directly exercise
+both prefill kernels with an invalid/empty row, assert finite output and an
+explicit empty-row policy, then run two long thinking/tools prefills through
+C1→C2→C1 compaction with radix reuse and compare against serialized eager
+output. Q38 keeps patch 013 as downstream containment until that generic
+implementation and regression land.

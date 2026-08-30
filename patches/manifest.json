@@ -212,6 +212,22 @@
       "reason": "Rebind MTP verify commits to the request slots captured by that result instead of mutable overlap forward metadata, preventing stale GDN state writes after batch compaction.",
       "profiles": ["a1-nextn-eager", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
       "rollback": "Use the previous immutable image; this patch is disabled by selecting the pinned vendor image."
+    },
+    {
+      "id": "013-q38-qsa-prefill-finite",
+      "kind": "replace",
+      "target": "python/sglang/srt/layers/attention/qsa/sparse_attn.py",
+      "expected_sha256": "3edcf41aefc3ae65df8ad616b1e03720fce2fdd8f9e4fed85d9d51f347c7e0f6",
+      "post_sha256": "83a887a2c57ffd6ae78c18d2b7cfbb7e21aa19c56deefe62b06fd7b16a894455",
+      "anchors": [
+        "def sparse_gqa_fwd_interface_triton",
+        "def sparse_gqa_fwd_interface_triton_ck",
+        "output = accumulator / normalizer[:, None]"
+      ],
+      "marker": "q38-engine:qsa-prefill-finite",
+      "reason": "Guard dense and chunked QSA prefill against zero/NaN softmax normalizers so an empty sparse row cannot become a repeated token-ID-0 stream.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
+      "rollback": "Use the previous immutable image; the QSA indexer and scheduler ownership issue still requires separate upstream investigation."
     }
   ]
 }
