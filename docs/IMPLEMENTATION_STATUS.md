@@ -1066,3 +1066,23 @@ but it is not an M6 pass: the required eight-hour native-256K soak,
 lifecycle/recovery evidence, post-ready JIT audit, and Hermes C1 check remain
 open. M7 remains blocked on those correctness gates and the paired
 DeepSeek-relative throughput/tokens-per-joule comparison.
+
+## 2026-08-31 v9 A7 current-image M6 preflight slices
+
+After the bounded soak, the fresh v9 A7 process passed the paired exact-token
+warmup ladder (128/1,024/4,096/16,384), a post-ready JIT audit with zero new or
+changed cache entries on both ranks, the thinking-enabled streaming contract,
+and the exact structured tool-call contract with observable raw IDs. The full
+ten-case lifecycle matrix also passed with the explicitly destructive abort and
+cache-eviction/flush controls enabled; the service remained healthy afterward.
+The artifacts are retained under `/tmp/q38-evidence-v5/` in the
+`warmup-v9-paired2`, `jit-audit-v9`, `stream-v9`, `tool-v9`, and
+`lifecycle-v9-full` directories, with a reviewed index in
+`results/2026-08-31-v9-a7-m6-preflight.md`.
+
+The fresh native-256K eight-hour soak is now running in a separate tmux
+session (`q38-v9-a7-soak-8h`) with exact tokenizer and external paired
+clock/MTU preflight evidence. M6 remains open until its `elapsed_seconds`
+reaches 28,800 with zero request errors, non-finite values, and repeated raw
+token-ID-0 detections; M7 remains open pending the passing A5 performance and
+tokens/J comparison.
