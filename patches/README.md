@@ -12,6 +12,13 @@ independently. Each replacement has immutable input and post-write digests. This
 makes a changed vendor image fail at build time instead of silently falling
 back to an unsafe kernel or stale state owner.
 
+Patches 008 and 009 are deliberately different: they add profile-controlled
+forensic switches for the independent NEXTN draft-decode graph and the target
+verify graph. They do not assert a generic fix. The `a8-nextn-draft-eager`
+profile uses 008 as a containment experiment; `a4-nextn-radix-eager` remains
+the correctness-first fallback while the SGLang graph/state regression is
+upstream.
+
 For a source edit, add an ordered entry with an immutable input digest and use
 `apply_text_replacement()` from an explicit fixture or patch script. The
 operation must be anchor-unique, idempotent, self-checked, and atomically

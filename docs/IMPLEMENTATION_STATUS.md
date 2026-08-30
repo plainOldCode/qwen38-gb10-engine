@@ -614,3 +614,108 @@ sanitizer is deliberately retained as a diagnostic/backstop; it cannot turn a
 NaN-producing verify into a correctness pass.  M6/M7 remain open pending the
 speculation/state/QSA isolation matrix, lifecycle closure, and the eight-hour
 native-256K soak.
+
+## 2026-08-30 graph-path isolation and downstream containment
+
+The next isolation pass held FP8 E4M3 KV, SM121 packed Triton QSA, Mamba
+float32, radix reuse off, and the same C6 protocol constant while varying only
+the speculative graph paths.  The results localize the recurrence to the
+combination of NEXTN and CUDA-Graph state, but do not establish that either
+individual graph implementation is the sole root cause:
+
+| arm | target-verify graph | draft-decode graph | NEXTN | C6 result |
+| --- | --- | --- | --- | --- |
+| A0/A1 oracle/eager controls | off | off | off/on | 3/3 and 3/3, no errors |
+| A2 target-only graph | on | n/a | off | 3/3, no errors |
+| A3 graph + NEXTN (2/2) | on | on | on | recurrent target-logit NaN / ID-0 canary |
+| A8 draft-eager isolation | on | **off** | on (2/2) | 5/5, no request errors or non-finite values |
+| target-eager isolation | **off** | on | on (2/2) | 5/5, no request errors or non-finite values |
+
+The A8-equivalent *short, non-thinking diagnostic* is recorded at
+`/tmp/q38-evidence-v3/graph-isolation-v1-steps2-draft-eager-c6/throughput-energy.json`;
+its diagnostic medians were 84.93 aggregate tok/s, 17.28 stream tok/s, and
+2.878 tokens/J at C6.  The target-eager run is at
+`/tmp/q38-evidence-v3/graph-isolation-v1-steps2-target-eager-c6/throughput-energy.json`;
+with 86.79 aggregate tok/s, 17.26 stream tok/s, and 2.818 tokens/J.  Both
+commands intentionally used `--skip-hardware-preflight`, so the harness
+`status=fail` is an evidence classification and not a correctness failure;
+the rows themselves had zero request errors and zero non-finite values.
+
+The logs from the all-graph A3 arm contain
+`NaN detected in verify: target model logits` followed by the repeated raw
+token-ID-0 canary.  With the draft-decode graph disabled, or with target
+verification forced eager, the same NEXTN C6 load remained finite.  This is
+the current minimal causal boundary for an upstream reproducer.  It is not a
+license to claim that either eager switch fixes the underlying SGLang bug.
+
+Downstream ownership is now explicit in the profile schema.  The new
+`a8-nextn-draft-eager` profile exports a versioned draft/target graph policy,
+keeps target graphs for a performance diagnostic, disables radix reuse, and is
+marked `metadata.release_candidate=false`.  `a4-nextn-radix-eager` remains the
+correctness-first operational fallback.  The patch queue entries
+`008-q38-draft-decode-graph-toggle` and
+`009-q38-target-verify-graph-toggle` are forensic switches only; they are
+anchor-checked, digest-checked, and never mutate an already-serving
+container.
+
+The generic fix belongs in SGLang's speculative worker/verify graph and
+metadata lifecycle (with a minimal graph grow/shrink regression fixture).  The
+Q38 repository owns the pinned image, patch queue, profile policy, raw-token
+canary/quarantine, and evidence gates that contain the issue until an upstream
+release passes the same matrix.  M6 and M7 remain open: no eight-hour native
+256K soak or DeepSeek-relative performance claim is implied by this diagnostic
+isolation result.
+
+## 2026-08-30 A8 long-context falsification
+
+The bounded C6 result above does not generalize to the real Hermes workload.
+The rebuilt paired `graph-isolation-v2` image was launched with the exact
+`a8-nextn-draft-eager` policy (target-verify graph on, draft-decode graph off,
+NEXTN 3/1/4, radix reuse off, FP8 E4M3 KV) and exercised with the exact
+tokenizer at a 120K context target, 33K fresh tail, thinking/tools BANG
+protocol. It failed in cycle 0 (`c1-warm`) before a response was accepted:
+
+```
+Q38 raw token canary detected repeated token id 0 loop; refusing to append generated IDs
+(phase=decode, positions=[0, 1, 2, 3])
+```
+
+The machine-readable failure is
+`/tmp/q38-evidence-v3/graph-isolation-v2-a8-bang3/bang-001-summary.json` and
+the paired rank logs are preserved under
+`/tmp/q38-evidence-v3/graph-isolation-v2-a8-transition/`. The artifact records
+`completed_cycles=0`, `status=fail`, and `raw_token_ids_observable=false`
+because the HTTP canary rejected the generated IDs; the server also logged a
+sanitized sampler NaN earlier in the run. Therefore A8 is a forensic
+containment switch, not a production fix: disabling only the draft-decode
+graph is insufficient for long thinking/tools traffic. A4 remains the
+correctness-first operational fallback, and M6/M7 stay open until a generic
+SGLang graph/state fix passes the native-256K lifecycle matrix.
+
+## 2026-08-30 A4 fallback recovery check
+
+After the A8 falsification, both Q38 containers were restarted from the same
+paired `graph-isolation-v2` image under `a4-nextn-radix-eager`: NEXTN 3/1/4,
+radix/GDN reuse on, all decode graphs off, FP8 E4M3 KV, native 262,144 context,
+and the intentional 2000 MHz cap.  `/health` and `/v1/models` were ready on the
+head, and the direct launcher reported both ranks reachable with equal image
+and NCCL hashes.
+
+The new streaming smoke and deterministic structured tool-call smoke both
+passed with zero non-finite values and no repeated raw token-ID-0 run.  A
+paired three-trial C6 diagnostic also had zero request errors and zero
+non-finite values; its medians were 92.89 aggregate tok/s, 20.30 per-stream
+tok/s, and 3.225 output tokens/GPU-rail-J.  Clock/MTU preflight passed and the
+raw samples are in
+`/tmp/q38-evidence-v3/graph-isolation-v2-a4-c6-exact/throughput-energy.json`.
+The non-destructive `normal-completion` and `tracking-boundary` lifecycle
+probes also passed with raw IDs observable, no repeated zero, and zero
+non-finite values; their artifacts are under
+`/tmp/q38-evidence-v3/graph-isolation-v2-a4-lifecycle-normal/` and
+`/tmp/q38-evidence-v3/graph-isolation-v2-a4-lifecycle-tracking/`.
+
+The harness marked that artifact non-release because this host run lacked the
+optional local Transformers tokenizer (`token_count_exact=false`); the values
+are therefore a recovery diagnostic, not an M7 comparison.  They also remain
+below the recorded DeepSeek C6 reference, so the A4 fallback does not close
+M7.

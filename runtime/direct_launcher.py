@@ -230,6 +230,15 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "SGLANG_SANITIZE_NAN_LOGITS": os.environ.get(
             "SGLANG_SANITIZE_NAN_LOGITS", "1"
         ),
+        # Forensic graph-isolation switches. They are off for normal serving;
+        # a diagnostic run may enable one to separate target-verify and
+        # draft-decode graph paths without changing a production profile.
+        "Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH": os.environ.get(
+            "Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH", "0"
+        ),
+        "Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH": os.environ.get(
+            "Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH", "0"
+        ),
     }
 
 
@@ -247,6 +256,22 @@ def _docker_command(
     environment.update(node_env)
     environment["Q38_PROFILE"] = profile.name
     environment["Q38_STATE_SLOT_CAPACITY"] = str(profile.effective_state_slot_capacity)
+    # The profile owns the graph safety policy.  An explicit forensic
+    # environment value of ``1`` is still honored so an operator can isolate
+    # one graph path without changing a versioned profile; a profile cannot
+    # re-enable a graph that it marks unsafe.
+    environment["Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH"] = (
+        "1"
+        if not profile.effective_draft_decode_graph
+        or os.environ.get("Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH", "0") == "1"
+        else "0"
+    )
+    environment["Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH"] = (
+        "1"
+        if not profile.effective_target_verify_graph
+        or os.environ.get("Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH", "0") == "1"
+        else "0"
+    )
     args = profile.sglang_args(model_path="/model", host=options.host, port=options.port)
     args += ["--nnodes", "2", "--node-rank", str(rank), "--dist-init-addr", f"{options.head_cx7_ip}:{options.dist_port}"]
     command: list[str] = [

@@ -1,0 +1,22 @@
+{
+  "name": "a8-nextn-draft-eager",
+  "description": "Diagnostic containment: target decode graphs with NEXTN draft decode forced eager; radix reuse remains disabled.",
+  "context_length": 262144,
+  "max_running_requests": 8,
+  "mem_fraction_static": 0.82,
+  "chunked_prefill_size": 1024,
+  "decode_graph": true,
+  "draft_decode_graph": false,
+  "target_verify_graph": true,
+  "speculative": true,
+  "radix_reuse": false,
+  "target_kv_cache": "fp8_e4m3",
+  "draft_kv_cache": "fp8_e4m3",
+  "cuda_graph_bs_decode": [1, 2, 3, 4, 5, 6, 7, 8],
+  "metadata": {
+    "stage": "graph_speculation_isolation",
+    "allow_yarn": false,
+    "release_candidate": false,
+    "upstream_blocker": "draft-decode-cuda-graph-state-interaction"
+  }
+}

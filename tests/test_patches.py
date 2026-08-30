@@ -9,6 +9,8 @@ from pathlib import Path
 from patches.queue import PatchSpec, apply_text_replacement, apply_text_replacements, load_specs
 from engine.q38_gb10.errors import PatchError
 from patches.apply_runtime import (
+    DRAFT_WORKER_REPLACEMENTS,
+    EAGLE_UTILS_REPLACEMENTS,
     GRAPH_BUFFER_REPLACEMENTS,
     MAMBA_RADIX_REPLACEMENTS,
     QSA_VARLEN_REPLACEMENTS,
@@ -148,6 +150,23 @@ class PatchTests(unittest.TestCase):
         self.assertIn("q38-engine:qsa-empty-kv-finite", updated)
         self.assertIn("valid = (kv_end > kv_start) & (running_sum > 0.0)", updated)
         self.assertIn("output = tl.where(finite & valid, output, 0.0)", updated)
+
+    def test_graph_isolation_replacements_are_explicit_and_idempotent(self):
+        draft_original = "".join(before for before, _ in DRAFT_WORKER_REPLACEMENTS)
+        draft_updated = draft_original
+        for before, after in DRAFT_WORKER_REPLACEMENTS:
+            self.assertEqual(draft_updated.count(before), 1)
+            draft_updated = draft_updated.replace(before, after, 1)
+        self.assertIn("q38-engine:forensic-draft-decode-graph-toggle", draft_updated)
+        self.assertIn("Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH", draft_updated)
+
+        eagle_original = "".join(before for before, _ in EAGLE_UTILS_REPLACEMENTS)
+        eagle_updated = eagle_original
+        for before, after in EAGLE_UTILS_REPLACEMENTS:
+            self.assertEqual(eagle_updated.count(before), 1)
+            eagle_updated = eagle_updated.replace(before, after, 1)
+        self.assertIn("q38-engine:forensic-target-verify-graph-toggle", eagle_updated)
+        self.assertIn("Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH", eagle_updated)
 
 
 if __name__ == "__main__":

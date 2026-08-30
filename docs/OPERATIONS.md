@@ -16,16 +16,26 @@ set -a; source .env; set +a
 PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a5-production-fp8 --dry-run \
   --artifact-dir artifacts/plan
 
-# run an isolation arm with the standalone TP=2 Docker/SSH launcher
+# run the correctness-first fallback with the standalone TP=2 Docker/SSH launcher
+PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a4-nextn-radix-eager --direct --dry-run \
+  --model-path /path/to/model-snapshot --worker-model-path /path/to/model-snapshot
+
+# run an explicitly non-release graph-isolation diagnostic (target graph on,
+# NEXTN draft graph eager, radix reuse off)
+PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a8-nextn-draft-eager --direct --dry-run \
+  --model-path /path/to/model-snapshot --worker-model-path /path/to/model-snapshot
+
+# inspect another isolation arm with the standalone TP=2 Docker/SSH launcher
 PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a0-oracle --direct --dry-run \
   --model-path /path/to/model-snapshot --worker-model-path /path/to/model-snapshot
 
-# direct launch waits for both ranks and API readiness (default 900 s)
+# direct launch waits for both ranks and API readiness (default 900 s); use
+# a4-nextn-radix-eager until the graph/speculation regression is closed.
 Q38_API_KEY=... PYTHONPATH=. python3 -m engine.q38_gb10.cli serve \
-  --profile a5-production-fp8 --direct --ready-timeout 900
+  --profile a4-nextn-radix-eager --direct --ready-timeout 900
 
-# launch/observe/stop the repository-owned wrapper
-Q38_API_KEY=... PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a5-production-fp8
+# launch/observe/stop the repository-owned wrapper (A5 only after M6/M7 pass)
+Q38_API_KEY=... PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a4-nextn-radix-eager
 PYTHONPATH=. python3 -m engine.q38_gb10.cli status --base-url http://127.0.0.1:8888/v1
 PYTHONPATH=. python3 -m engine.q38_gb10.cli stop
 
@@ -67,7 +77,7 @@ python3 evals/release_gate.py --bang artifacts/raw/bang-001-summary.json \
 ```
 
 The wrapper passes the API key only to the child process; it is redacted from
-state and evidence. The standalone `--direct` path expresses A0–A7, verifies
+state and evidence. The standalone `--direct` path expresses A0–A8, verifies
 the pinned image labels, and runs a read-only CX7 MTU-9000 and 2000 MHz clock
 preflight; `--skip-clock-preflight`
 and `--skip-mtu-preflight` are reserved for a

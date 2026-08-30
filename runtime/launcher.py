@@ -84,6 +84,11 @@ def reference_environment(profile: EngineProfile, *, host: str, port: int, dist_
         "SPEC_USE_REJECTION_SAMPLING": "1" if profile.speculative_rejection_sampling else "0",
         "ENABLE_DECODE_GRAPHS": "1" if profile.decode_graph else "0",
         "CUDA_GRAPH_BS": " ".join(str(value) for value in profile.effective_cuda_graph_buckets),
+        # These names are consumed by the Q38 patch queue.  They are derived
+        # from the profile so a launch cannot accidentally re-enable a graph
+        # path that has been marked unsafe by the containment policy.
+        "Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH": "0" if profile.effective_draft_decode_graph else "1",
+        "Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH": "0" if profile.effective_target_verify_graph else "1",
         "MAMBA_RADIX_CACHE_STRATEGY": profile.mamba_radix_cache_strategy if profile.radix_reuse else "no_buffer",
         "MAMBA_SSM_DTYPE": profile.mamba_ssm_dtype,
         "MAMBA_TRACK_INTERVAL": str(profile.mamba_track_interval),

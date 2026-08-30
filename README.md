@@ -36,12 +36,12 @@ python3 scripts/nccl_report.py --worker-ssh gx10-02@192.168.100.11
 ```
 
 `serve --dry-run` is safe and prints the normalized, redacted launch plan.
-The standalone `--direct` launcher now expresses all A0–A7 isolation
+The standalone `--direct` launcher now expresses all A0–A8 isolation
 dimensions, verifies the model/image/NCCL paths, and (unless explicitly
 skipped) checks the 2000 MHz cap on both nodes before starting. It also enables
 the paired-rank PyTorch NCCL flight recorder and persists dump files in the
 mounted compiler-cache directory. The
-compatibility wrapper still refuses A0–A4 because the legacy recipe's
+compatibility wrapper still refuses A0–A4 and A8 because the legacy recipe's
 unconditional NEXTN/radix settings cannot be relabelled as an oracle. A5 is
 the tested mapping and requires the pinned model snapshot, its sibling
 Hugging Face `blobs/` store, and both-node weights. Set `Q38_API_KEY` only in
@@ -58,6 +58,15 @@ When the API does not expose token IDs, the artifact records that limitation
 instead of treating detokenized `!` text as proof of a raw-token event.
 Release evidence also requires exact prompt/provider token-count parity,
 finite numeric telemetry, and paired worker cache/runtime provenance.
+
+Until the generic SGLang speculative-graph/state fix is released and passes
+the Q38 regression matrix, use `a4-nextn-radix-eager` for correctness-first
+serving. `a8-nextn-draft-eager` is a non-release diagnostic containment arm:
+it keeps the target decode graph but forces the independent NEXTN draft graph
+through the eager path. The graph policy is profile-owned and exported to the
+container as `Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH` and
+`Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH`; a shell variable cannot re-enable a
+path that the profile disables.
 
 Performance execution requires the paired clock/MTU preflight and sums GPU
 rail power from both nodes; pass `--skip-hardware-preflight` only for a

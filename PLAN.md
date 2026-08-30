@@ -299,7 +299,9 @@ environment. Profile resolution is printed in normalized, redacted form before
 launch. The initial profiles are `a0-oracle`, `a1-nextn-eager`,
 `a2-target-graph`, `a3-nextn-graph`, `a4-nextn-radix-eager`,
 `a5-production-fp8`, `a6-nvfp4-kv-experimental`, and the graph-safe
-`a7-production-graph-safe` fallback. A7 keeps the production FP8/NEXTN/radix
+`a7-production-graph-safe` fallback. The non-release `a8-nextn-draft-eager`
+arm keeps the target graph while forcing the independent NEXTN draft graph
+eager for graph-path isolation. A7 keeps the production FP8/NEXTN/radix
 settings but limits CUDA-Graph decode buckets and uses eager fallback above
 the validated boundary until the C6/compaction interaction is fixed.
 
@@ -356,6 +358,7 @@ recorded.
 | A5 | on | on | on | FP8 | Intended production path |
 | A6 | on | on | on | NVFP4 | KV-format experiment after A5 closes |
 | A7 | capped C1--C5 | on | on | FP8 | Graph-safe production fallback; eager above C5 |
+| A8 | target graph | on (draft eager) | off | FP8 | Non-release draft/target graph isolation |
 
 All arms keep weights, prompts, tokenized lengths, seed, sampling, topology,
 clock, NCCL, and scheduling fixed unless that factor is the named variable.

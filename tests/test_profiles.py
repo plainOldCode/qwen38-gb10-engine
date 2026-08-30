@@ -44,12 +44,25 @@ class ProfileTests(unittest.TestCase):
         graph_arg = args.index("--cuda-graph-bs-decode")
         self.assertEqual(args[graph_arg + 1 :], ["1", "2", "3", "4", "5"])
 
+    def test_draft_eager_containment_keeps_target_graph(self):
+        profile = load_profile("a8-nextn-draft-eager")
+        self.assertTrue(profile.decode_graph)
+        self.assertFalse(profile.effective_draft_decode_graph)
+        self.assertTrue(profile.effective_target_verify_graph)
+        self.assertEqual(profile.effective_cuda_graph_buckets, (1, 2, 3, 4, 5, 6, 7, 8))
+        self.assertFalse(profile.radix_reuse)
+        self.assertFalse(profile.metadata["release_candidate"])
+
     def test_profile_rejects_invalid_graph_and_speculation_dimensions(self):
         profile = load_profile("a5-production-fp8")
         with self.assertRaises(ProfileError):
             replace(profile, cuda_graph_bs_decode=(4, 2)).validate()
         with self.assertRaises(ProfileError):
             replace(profile, speculative_attention_mode="invalid").validate()
+        with self.assertRaises(ProfileError):
+            replace(profile, draft_decode_graph=1).validate()
+        with self.assertRaises(ProfileError):
+            replace(profile, target_verify_graph=0).validate()
 
     def test_profile_loader_rejects_implicitly_coerced_metadata(self):
         profile = load_profile("a5-production-fp8")

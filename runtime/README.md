@@ -3,7 +3,7 @@
 `build.sh` verifies the pinned vendor image, builds `qwen38-gb10-engine:local`,
 and runs the patch queue against `/sgl-workspace/sglang` during the image
 build. `launcher.py` wraps the tested two-node recipe for A5/A6; the
-`direct_launcher.py` path is the complete argv builder for A0–A7 and is
+`direct_launcher.py` path is the complete argv builder for A0–A8 and is
 selected with `q38-engine serve --direct`.
 
 The derived image is local to the head after a build. Run
@@ -67,3 +67,11 @@ callbacks remain explicit adapter APIs for the next scheduler integration step;
 no import-time monkey-patching is used. Run `evals/qsa_parity.py --execute`
 inside an isolated runtime image (with the server stopped) before promoting an
 optimized QSA path.
+
+The graph policy is versioned with each profile. `a8-nextn-draft-eager` keeps
+target verification graphs but exports
+`Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH=1` to contain the currently observed
+NEXTN/draft-graph recurrence. It is a diagnostic arm (`release_candidate` is
+false), not a claim that the generic SGLang graph implementation is fixed.
+`a4-nextn-radix-eager` remains the correctness-first fallback until the
+upstream regression is resolved.

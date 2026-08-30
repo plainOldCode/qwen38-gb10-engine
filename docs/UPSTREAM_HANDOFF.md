@@ -98,3 +98,43 @@ event. The matcher then returns the existing empty-match result until restart.
 This is intentionally conservative and Q38-specific; it is not proposed as a
 generic SGLang behavior without a separate request-lineage quarantine API and
 an upstream test covering concurrent cache matching and insertion.
+
+## Speculative graph isolation (2026-08-30)
+
+The later short, non-thinking C6 matrix provides a smaller reproducer than a
+full Hermes history, but it is not a production-safety result.
+With FP8 E4M3 KV, SM121 packed Triton QSA, Mamba float32, radix reuse off, and
+NEXTN 2/2, the all-graph arm reproduced `NaN detected in verify: target model
+logits` and repeated raw token ID 0.  A target-verify-eager arm (draft graph
+still enabled) and a draft-decode-eager arm (target graph still enabled) each
+completed five C6 trials with zero request errors and zero non-finite values.
+The artifacts are retained outside git at:
+
+* `/tmp/q38-evidence-v3/graph-isolation-v1-steps2-draft-eager-c6/throughput-energy.json`
+* `/tmp/q38-evidence-v3/graph-isolation-v1-steps2-target-eager-c6/throughput-energy.json`
+
+The downstream queue exposes the two switches as patches 008 and 009 so the
+matrix can be repeated against a future SGLang revision.  They are not
+proposed as generic upstream behavior.  The upstream change should instead
+make speculative draft/target graph capture and replay carry an explicit
+metadata/state epoch, clear stale Mamba/QSA fields on C2→C1 compaction, and
+fall back eager on a mismatch.  A regression test should run the same request
+through C1→C2→C1 with NEXTN enabled, then assert finite target logits and
+token-equivalent output against the eager arm.
+
+The limitation was falsified against a longer workload on the rebuilt paired
+`graph-isolation-v2` image. With the exact `a8-nextn-draft-eager` policy and a
+120K-context, 33K-fresh-tail thinking/tools BANG, cycle 0 `c1-warm` was
+rejected by the Q38 raw-token canary after a repeated token-ID-0 sequence:
+
+```
+Q38 raw token canary detected repeated token id 0 loop; refusing to append generated IDs
+(phase=decode, positions=[0, 1, 2, 3])
+```
+
+See `/tmp/q38-evidence-v3/graph-isolation-v2-a8-bang3/` and the paired logs in
+`/tmp/q38-evidence-v3/graph-isolation-v2-a8-transition/`. This means the
+draft-eager switch isolates one short C6 path but does not fix the generic
+state/graph defect. A4 is still the downstream correctness fallback; the
+upstream regression must include long-context thinking/tools and C1→C2→C1
+compaction rather than relying on the bounded C6 arm alone.

@@ -27,6 +27,8 @@ SCHEDULER_TARGET = "python/sglang/srt/managers/scheduler.py"
 GRAPH_BUFFER_TARGET = "python/sglang/srt/model_executor/cuda_graph_buffer_registry.py"
 MAMBA_RADIX_TARGET = "python/sglang/srt/mem_cache/mamba_radix_cache.py"
 QSA_VARLEN_TARGET = "python/sglang/srt/layers/attention/qsa/sm121_varlen.py"
+DRAFT_WORKER_TARGET = "python/sglang/srt/speculative/eagle_worker_v2.py"
+EAGLE_UTILS_TARGET = "python/sglang/srt/speculative/eagle_utils.py"
 
 
 REPLACEMENTS: tuple[tuple[str, str], ...] = (
@@ -319,6 +321,93 @@ QSA_VARLEN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+DRAFT_WORKER_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        "import contextlib\nimport logging\nimport time\n",
+        "import contextlib\nimport logging\nimport os\nimport time\n",
+    ),
+    (
+        """        if self.speculative_num_steps > 1:
+            tic = time.perf_counter()
+""",
+        """        if (
+            self.speculative_num_steps > 1
+            and os.environ.get("Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH", "0") != "1"
+        ):
+            tic = time.perf_counter()
+""",
+    ),
+    (
+        """            log_info_on_rank0(
+                logger,
+                "Capture draft decode CUDA graph end. "
+                f"elapsed={capture_time:.2f} s, "
+                f"mem usage={(before_mem - after_mem):.2f} GB, "
+                f"avail mem={after_mem:.2f} GB.",
+            )
+
+        Device2ExtendCudaGraphRunner = {
+""",
+        """            log_info_on_rank0(
+                logger,
+                "Capture draft decode CUDA graph end. "
+                f"elapsed={capture_time:.2f} s, "
+                f"mem usage={(before_mem - after_mem):.2f} GB, "
+                f"avail mem={after_mem:.2f} GB.",
+            )
+        elif self.speculative_num_steps > 1:
+            # q38-engine:forensic-draft-decode-graph-toggle
+            # Keep target-verify graphs available while an incident run
+            # isolates the draft-decode graph/state transition.
+            log_info_on_rank0(
+                logger,
+                "Q38 disabled draft decode CUDA graph by environment; "
+                "draft steps will use the eager path",
+            )
+
+        Device2ExtendCudaGraphRunner = {
+""",
+    ),
+)
+
+
+EAGLE_UTILS_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        "import logging\nimport math\n",
+        "import logging\nimport math\nimport os\n",
+    ),
+    (
+        """    can_run_cuda_graph = bool(
+        target_worker.model_runner.decode_cuda_graph_runner
+        and target_worker.model_runner.decode_cuda_graph_runner.can_run_graph(
+            verify_forward_batch
+        )
+    )
+    if can_run_cuda_graph:
+""",
+        """    can_run_cuda_graph = bool(
+        target_worker.model_runner.decode_cuda_graph_runner
+        and target_worker.model_runner.decode_cuda_graph_runner.can_run_graph(
+            verify_forward_batch
+        )
+    )
+    if can_run_cuda_graph and os.environ.get(
+        "Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH", "0"
+    ) == "1":
+        # q38-engine:forensic-target-verify-graph-toggle
+        # Keep the draft path/speculation intact while forcing target verify
+        # through the eager metadata-init path for causal isolation.
+        logger.warning(
+            "Q38 disabled target verify CUDA graph by environment; "
+            "verify will use eager execution"
+        )
+        can_run_cuda_graph = False
+    if can_run_cuda_graph:
+""",
+    ),
+)
+
+
 def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
     specs = {spec.patch_id: spec for spec in load_specs(manifest)}
     patch_plan = (
@@ -327,6 +416,8 @@ def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
         ("005-q38-graph-mamba-reset", GRAPH_BUFFER_TARGET, GRAPH_BUFFER_REPLACEMENTS),
         ("006-q38-radix-quarantine", MAMBA_RADIX_TARGET, MAMBA_RADIX_REPLACEMENTS),
         ("007-q38-qsa-empty-kv-finite", QSA_VARLEN_TARGET, QSA_VARLEN_REPLACEMENTS),
+        ("008-q38-draft-decode-graph-toggle", DRAFT_WORKER_TARGET, DRAFT_WORKER_REPLACEMENTS),
+        ("009-q38-target-verify-graph-toggle", EAGLE_UTILS_TARGET, EAGLE_UTILS_REPLACEMENTS),
     )
     results: list[dict[str, object]] = []
     for patch_id, target, replacements in patch_plan:

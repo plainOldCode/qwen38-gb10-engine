@@ -13,7 +13,7 @@
       ],
       "marker": "q38-engine:qsa-sm121-route",
       "reason": "The vendor overlay must route SM121 away from the unsafe sparse decode path and expose the QSA KV boundary.",
-      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a8-nextn-draft-eager"],
       "rollback": "Use the previous immutable image; never edit a serving container."
     },
     {
@@ -29,7 +29,7 @@
       ],
       "marker": "q38-engine:qsa-varlen-kernel",
       "reason": "The packed one-query Triton SM121 QSA fallback is required and must carry the finite empty-KV boundary guard.",
-      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a8-nextn-draft-eager"],
       "rollback": "Disable the downstream image and return to the pinned vendor image."
     },
     {
@@ -44,7 +44,7 @@
       ],
       "marker": "q38-engine:raw-token-boundary",
       "reason": "The serving image must expose the metrics/speculation controls used by the evidence harness.",
-      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a8-nextn-draft-eager"],
       "rollback": "Use a profile with the diagnostics adapter disabled and do not publish a release artifact."
     },
     {
@@ -61,7 +61,7 @@
       ],
       "marker": "q38-engine:raw-token-decode-finish",
       "reason": "Connect prefill and speculative decode outputs to the explicit pre-parser Q38 raw-token guard and lifecycle adapter.",
-      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a8-nextn-draft-eager"],
       "rollback": "Use the previous immutable image; never edit a serving container."
     },
     {
@@ -78,7 +78,7 @@
       ],
       "marker": "q38-engine:runtime-lifecycle-abort",
       "reason": "Drain Q38 request state on operator abort and pause/retract, and avoid the unsafe continue-time allocator flush while overlap/rebootstrap CUDA work is live.",
-      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a8-nextn-draft-eager"],
       "rollback": "Use the previous immutable image; never edit a serving container."
     },
     {
@@ -95,7 +95,7 @@
       ],
       "marker": "q38-engine:graph-mamba-track-reset",
       "reason": "Clear graph-resident Mamba tracking heads when a verify/idle ForwardBatch carries None, preventing prior request metadata from being replayed into a later graph launch.",
-      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe"],
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
       "rollback": "Use the previous immutable image; never edit a serving container."
     },
     {
@@ -112,7 +112,7 @@
       ],
       "marker": "q38-engine:radix-quarantine-match",
       "reason": "Honor a raw-token quarantine for both cache insertion and subsequent Mamba radix matching; a failed request must not revive the same prefix on the next request.",
-      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe"],
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
       "rollback": "Use the previous immutable image; never edit a serving container."
     },
     {
@@ -128,8 +128,40 @@
       ],
       "marker": "q38-engine:qsa-empty-kv-finite",
       "reason": "Close the empty selected-KV softmax boundary before NaN attention can become a repeated token-ID-0 stream on SM121.",
-      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe"],
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
       "rollback": "Use the previous immutable image; never edit a serving container."
+    },
+    {
+      "id": "008-q38-draft-decode-graph-toggle",
+      "kind": "replace",
+      "target": "python/sglang/srt/speculative/eagle_worker_v2.py",
+      "expected_sha256": "9a66d31868385646b9fb9f78053730f55d2e885e72382a8c8dc6db9f07709271",
+      "post_sha256": "bac679a0d9ccebcf5420617ef44e59f34d1663d525ab52bb97066f70e049891c",
+      "anchors": [
+        "def _capture_cuda_graphs(self):",
+        "self.speculative_num_steps > 1",
+        "Capture draft decode CUDA graph end."
+      ],
+      "marker": "q38-engine:forensic-draft-decode-graph-toggle",
+      "reason": "Provide an explicit, non-production forensic switch that leaves target-verify graphs enabled while isolating the draft-decode graph/state transition.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
+      "rollback": "Unset the forensic environment variable for normal serving; use the previous immutable image if the patch is not required."
+    },
+    {
+      "id": "009-q38-target-verify-graph-toggle",
+      "kind": "replace",
+      "target": "python/sglang/srt/speculative/eagle_utils.py",
+      "expected_sha256": "87e9dc749e94f5899140457393389397840a2258978c021fd3ac490e9da4c053",
+      "post_sha256": "b81cefad9c86e75f430ef5d4961eeaf38b1d461fe4831ff6aac89092e4e5d22f",
+      "anchors": [
+        "def eagle_prepare_for_verify",
+        "can_run_cuda_graph = bool(",
+        "verify_forward_batch.mark_forward_metadata_ready()"
+      ],
+      "marker": "q38-engine:forensic-target-verify-graph-toggle",
+      "reason": "Provide an explicit, non-production forensic switch that leaves draft speculation active while forcing target verification through the eager metadata path.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
+      "rollback": "Unset the forensic environment variable for normal serving; use the previous immutable image if the patch is not required."
     }
   ]
 }

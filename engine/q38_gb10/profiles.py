@@ -37,6 +37,7 @@ PROFILES = (
     "a5-production-fp8",
     "a6-nvfp4-kv-experimental",
     "a7-production-graph-safe",
+    "a8-nextn-draft-eager",
 )
 
 
@@ -85,6 +86,14 @@ class EngineProfile:
     gpu_clock_mhz: int = 2000
     nnodes: int = 2
     tp_size: int = 2
+    # CUDA Graph ownership is split because Qwen NEXTN has an independent
+    # draft-decode capture in addition to the target verify graph.  The
+    # profile, rather than a shell variable, owns this safety decision.  The
+    # defaults preserve the vendor behavior; a containment profile can keep
+    # target graphs while forcing draft decode eager until upstream repairs
+    # the generic graph/state interaction.
+    draft_decode_graph: bool = True
+    target_verify_graph: bool = True
     extra_args: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
@@ -171,6 +180,10 @@ class EngineProfile:
             raise ProfileError("the first engine release is fixed to TP=2 across two nodes")
         if isinstance(self.gpu_clock_mhz, bool) or not isinstance(self.gpu_clock_mhz, int) or self.gpu_clock_mhz != 2000:
             raise ProfileError("all comparison profiles must keep the intentional 2000 MHz cap")
+        if not isinstance(self.draft_decode_graph, bool):
+            raise ProfileError("draft_decode_graph must be a boolean")
+        if not isinstance(self.target_verify_graph, bool):
+            raise ProfileError("target_verify_graph must be a boolean")
         if self.target_kv_cache not in {"fp8_e4m3", "bf16", "nvfp4"}:
             raise ProfileError(f"unsupported target KV format: {self.target_kv_cache}")
         if self.draft_kv_cache not in {"fp8_e4m3", "bf16", "nvfp4"}:
@@ -238,6 +251,8 @@ class EngineProfile:
             "mem_fraction_static": self.mem_fraction_static,
             "chunked_prefill_size": self.chunked_prefill_size,
             "decode_graph": self.decode_graph,
+            "draft_decode_graph": self.effective_draft_decode_graph,
+            "target_verify_graph": self.effective_target_verify_graph,
             "speculative": self.speculative,
             "radix_reuse": self.radix_reuse,
             "target_kv_cache": self.target_kv_cache,
@@ -277,6 +292,18 @@ class EngineProfile:
                         continue
                     data[key] = "<redacted>"
         return data
+
+    @property
+    def effective_draft_decode_graph(self) -> bool:
+        """Whether the profile permits the independent NEXTN draft graph."""
+
+        return bool(self.decode_graph and self.speculative and self.draft_decode_graph)
+
+    @property
+    def effective_target_verify_graph(self) -> bool:
+        """Whether the profile permits the target verify CUDA Graph."""
+
+        return bool(self.decode_graph and self.target_verify_graph)
 
     def sglang_args(self, *, model_path: str | None = None, host: str = "0.0.0.0", port: int = 8888) -> list[str]:
         """Build an argv list, never a shell string, for ``launch_server``."""

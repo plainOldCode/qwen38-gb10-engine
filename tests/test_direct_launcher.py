@@ -55,12 +55,40 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertIn("--node-rank", list(plan.worker_command))
         self.assertEqual(plan.worker_ssh_command[0], "ssh")
 
+    def test_a8_command_disables_only_draft_decode_graph(self):
+        plan = build_direct_plan(
+            load_profile("a8-nextn-draft-eager"),
+            DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+        )
+        self.assertEqual(plan.common_environment["Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH"], "0")
+        head = list(plan.head_command)
+        worker = list(plan.worker_command)
+        self.assertIn("Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH=1", head)
+        self.assertIn("Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH=0", head)
+        self.assertIn("Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH=1", worker)
+        self.assertIn("Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH=0", worker)
+
+    def test_profile_policy_cannot_be_reenabled_by_shell(self):
+        with patch.dict("os.environ", {"Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH": "0"}, clear=False):
+            plan = build_direct_plan(
+                load_profile("a8-nextn-draft-eager"),
+                DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+            )
+        self.assertIn("Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH=1", list(plan.head_command))
+
     def test_reference_mapping_preserves_model_and_graph_buckets(self):
         profile = load_profile("a5-production-fp8")
         environment = reference_environment(profile, host="0.0.0.0", port=8888, dist_port=26400)
         self.assertEqual(environment["SERVED_MODEL_NAME"], profile.served_model_name)
         self.assertEqual(environment["CUDA_GRAPH_BS"], "1 2 3 4 5 6 7 8 10 12 14 16 20 24 28")
         self.assertEqual(environment["KV_CACHE_DTYPE"], "fp8_e4m3")
+
+    def test_reference_environment_exports_graph_policy(self):
+        environment = reference_environment(
+            load_profile("a8-nextn-draft-eager"), host="0.0.0.0", port=8888, dist_port=26400
+        )
+        self.assertEqual(environment["Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH"], "1")
+        self.assertEqual(environment["Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH"], "0")
 
     def test_direct_status_is_not_owned_without_state(self):
         # A live operator launch legitimately creates the repository state
