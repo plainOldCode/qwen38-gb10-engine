@@ -582,3 +582,35 @@ QSA/scheduler/kernel behavior, while this repository owns the pinned route,
 patch transaction, profile, canary, quarantine, and evidence gates.  The
 public SGLang thinking+tools report and Mia's FP8-KV guidance remain incident
 provenance, not a substitute for the Q38 native-256K release gate.
+
+## 2026-08-30 graph-mamba-reset-v6 / QSA finite-boundary validation
+
+The downstream queue now includes patch `007-q38-qsa-empty-kv-finite`, which
+adds a finite-zero result for an empty selected-KV range or zero softmax running
+sum in the SM121 packed varlen QSA fallback.  The v6 image was rebuilt from
+the same pinned vendor input, synchronized to the worker, and promoted with
+image digest
+`sha256:6695b06e63efd69d50cf965ec12f83f3ff0f10a59373450b077198385783a334`.
+Both ranks report the patched source digest
+`edd48f3e4f7a9e889d4537374ad95ee9d5953384e2a4199056546e6bc6cceada`, runtime
+NCCL 2.30.7, FP8 E4M3 target/draft KV, and the intentional 2000 MHz cap.
+
+The exact-tokenizer v6 BANG-001 run completed 100/100 C1→C2→C1 cycles with
+thinking and deterministic tools.  Its artifact is
+`.cache/q38-engine/triton/q38-evidence-v3/graph-mamba-reset-v6-bang100-exact-container/bang-001-summary.json`;
+it records `status=pass`, `detections=0`, raw IDs observable, exact prompt and
+response counts, and `nonfinite_numeric_values=0`.
+
+The QSA patch and provider-side `SGLANG_SANITIZE_NAN_LOGITS=1` backstop do not
+close the C6 recurrence.  With A7 (C1–C5 graphs and eager C6), C6 trial 2 had
+2/6 streams rejected by the raw-token canary after SGLang logged
+`NaN detected in verify: target model logits`; the paired artifact is
+`/tmp/q38-evidence-v3/graph-mamba-reset-v6-c6-env.M2gBLw/throughput-energy.json`.
+An A5 candidate with graph buckets through 28 reproduced the same boundary
+more strongly (6/6 trial-2 streams rejected), at
+`/tmp/q38-evidence-v3/graph-mamba-reset-v6-a5-c6-env.HWHgNk/throughput-energy.json`.
+This rules out “A7 eager fallback only” as a sufficient explanation.  The
+sanitizer is deliberately retained as a diagnostic/backstop; it cannot turn a
+NaN-producing verify into a correctness pass.  M6/M7 remain open pending the
+speculation/state/QSA isolation matrix, lifecycle closure, and the eight-hour
+native-256K soak.
