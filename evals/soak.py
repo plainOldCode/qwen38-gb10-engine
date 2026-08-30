@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -137,6 +138,7 @@ def main() -> int:
         if not hardware_preflight.get("passed"):
             result = {"manifest": manifest, "hardware_preflight": hardware_preflight, "status": "preflight-failed", "elapsed_seconds": 0, "errors": 0, "raw_token_zero_detections": 0, "raw_token_observable_responses": 0}
             if args.output_dir:
+                write_artifact(args.output_dir, "native-256k-soak-manifest.json", manifest)
                 write_artifact(args.output_dir, "native-256k-soak.json", result)
             print(json.dumps(result, indent=2, sort_keys=True, default=str))
             return 2
@@ -164,7 +166,54 @@ def main() -> int:
     elapsed_samples: list[float] = []
     stop_reason: str | None = None
     first_failure: dict[str, Any] | None = None
-    while time.monotonic() < deadline:
+    stop_requested = False
+
+    def request_stop(signum: int, _frame: Any) -> None:
+        nonlocal stop_requested, stop_reason
+        stop_requested = True
+        stop_reason = f"signal-{signum}"
+
+    # A long soak must leave a bounded artifact even when an operator stops
+    # it or a supervisor sends SIGTERM. The handler only asks the outer loop
+    # to finish; in-flight requests are drained by the executor below.
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(signum, request_stop)
+        except (ValueError, OSError):
+            # Non-main-thread callers and restricted test runners may not
+            # allow signal registration; checkpointing still works there.
+            continue
+
+    def checkpoint(status: str) -> None:
+        if not args.output_dir:
+            return
+        write_artifact(
+            args.output_dir,
+            "native-256k-soak-progress.json",
+            {
+                "manifest": manifest,
+                "started_at": started,
+                "updated_at": time.time(),
+                "elapsed_seconds": time.monotonic() - started,
+                "cycles": cycles,
+                "errors": errors,
+                "raw_token_zero_detections": token_zero,
+                "raw_token_observable_responses": observed,
+                "token_count_exact": bool(manifest.get("token_count_exact")) and response_token_count_exact,
+                "response_token_count_exact": response_token_count_exact,
+                "nonfinite_numeric_values": nonfinite_numeric_values,
+                "cycle_elapsed_s": list(elapsed_samples[-8:]),
+                "stop_reason": stop_reason,
+                "first_failure": first_failure,
+                "status": status,
+            },
+        )
+
+    if args.output_dir:
+        write_artifact(args.output_dir, "native-256k-soak-manifest.json", manifest)
+        checkpoint("running")
+
+    while not stop_requested and time.monotonic() < deadline:
         workload_index = cycles % len(workloads)
         workload = workloads[workload_index]
         # ``Workload`` is the transport-only value object and intentionally
@@ -234,6 +283,7 @@ def main() -> int:
                             pending.cancel()
         elapsed_samples.append(time.monotonic() - cycle_started)
         cycles += 1
+        checkpoint("failed" if cycle_failed else "running")
         if cycle_failed:
             break
     result = {
@@ -256,6 +306,7 @@ def main() -> int:
         "status": "pass" if errors == 0 and token_zero == 0 and observed > 0 and manifest.get("token_count_exact") and response_token_count_exact and nonfinite_numeric_values == 0 else "fail",
     }
     if args.output_dir:
+        checkpoint(result["status"])
         write_artifact(args.output_dir, "native-256k-soak.json", result)
     print(json.dumps(result, indent=2, sort_keys=True, default=str))
     return 0 if result["status"] == "pass" else 1
