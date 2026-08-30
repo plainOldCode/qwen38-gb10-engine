@@ -52,9 +52,14 @@ in generated dry-run plans or remote SSH command lines. `runtime/q38_plugin.py`
 is the explicit downstream callback surface. The vendor overlay calls the
 adapter at the pre-detokenization prefill/decode token boundaries, where the
 fail-closed raw-token canary can prevent corrupt IDs from entering request
-output or the radix cache. Operator abort and pause/retract paths also drain
-the owned slot before SGLang reuses the request. The remaining state, NEXTN
-draft/verify, graph-metadata, compacted-row, cache/timing, and GPU telemetry
+output or the radix cache. A canary sets `skip_radix_cache_insert` on the
+affected request, and the Q38 Mamba radix patch honors that marker for both
+finished and chunked-unfinished cache paths. It also latches
+`Q38_RADIX_FORCE_MISS=1` in the scheduler process so future prefix matches
+fail closed until restart (the generic `SGLANG_RADIX_FORCE_MISS` name is kept
+as a compatibility diagnostic). Operator abort and pause/retract paths also
+drain the owned slot before SGLang reuses the request. The remaining state,
+NEXTN draft/verify, graph-metadata, compacted-row, cache/timing, and GPU telemetry
 callbacks remain explicit adapter APIs for the next scheduler integration step;
 no import-time monkey-patching is used. Run `evals/qsa_parity.py --execute`
 inside an isolated runtime image (with the server stopped) before promoting an

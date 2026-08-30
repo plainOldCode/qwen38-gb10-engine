@@ -34,6 +34,7 @@ class RuntimeAdapterTests(unittest.TestCase):
             adapter = Q38SGLangAdapter(state_capacity=1)
             adapter.observe(req, [0, 0, 0], phase="decode")
             self.assertEqual(os.environ.get("SGLANG_RADIX_FORCE_MISS"), "1")
+            self.assertEqual(os.environ.get("Q38_RADIX_FORCE_MISS"), "1")
 
     def test_graph_mismatch_is_counted_as_eager_fallback(self):
         runtime = EngineRuntime(state_capacity=1)

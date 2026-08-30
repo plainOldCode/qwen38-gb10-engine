@@ -4,7 +4,8 @@
 exact SM121 QSA route, the packed varlen candidate, and the SGLang control
 surface already present in the pinned Mia/SGLang overlay. The runtime queue
 also applies the source-integrated raw-token boundary and request lifecycle
-abort/retract drain, each with immutable input and post-write digests. This
+abort/retract drain, graph-resident Mamba tracking reset, and radix-lineage
+quarantine, each with immutable input and post-write digests. This
 makes a changed vendor image fail at build time instead of silently falling
 back to an unsafe kernel or stale state owner.
 

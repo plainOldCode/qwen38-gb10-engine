@@ -25,6 +25,7 @@ from patches.queue import apply_text_replacements, load_specs
 TARGET = "python/sglang/srt/managers/scheduler_components/batch_result_processor.py"
 SCHEDULER_TARGET = "python/sglang/srt/managers/scheduler.py"
 GRAPH_BUFFER_TARGET = "python/sglang/srt/model_executor/cuda_graph_buffer_registry.py"
+MAMBA_RADIX_TARGET = "python/sglang/srt/mem_cache/mamba_radix_cache.py"
 
 
 REPLACEMENTS: tuple[tuple[str, str], ...] = (
@@ -285,12 +286,37 @@ GRAPH_BUFFER_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+MAMBA_RADIX_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        "    def cache_finished_req(\n        self, req: Req, is_insert: bool = True, *, kv_len_to_handle: int\n    ) -> None:\n        \\\"\\\"\\\"Cache request when it finishes.\\\"\\\"\\\"\n        if self.disable:\n",
+        "    def cache_finished_req(\n        self, req: Req, is_insert: bool = True, *, kv_len_to_handle: int\n    ) -> None:\n        \\\"\\\"\\\"Cache request when it finishes.\\\"\\\"\\\"\n        # q38-engine:radix-quarantine-finished\n        # A raw-token canary marks the request lineage non-cacheable before\n        # this release helper runs. Treat that marker as an explicit\n        # non-insert path so an invalid prefix can never be published by a\n        # later scheduler cleanup callback.\n        if getattr(req, \\\"skip_radix_cache_insert\\\", False):\n            is_insert = False\n        if self.disable:\n",
+    ),
+    (
+        "        token_ids = req.get_fill_ids()\n        cache_len = (\n",
+        "        # q38-engine:radix-quarantine-unfinished\n        # Chunked prefill may call this path before the request is finished.\n        # Preserve live prefix indices for scheduler accounting, but do not\n        # donate its Mamba/KV state to the shared radix tree after quarantine.\n        if getattr(req, \\\"skip_radix_cache_insert\\\", False):\n            kv_indices = self.req_to_token_pool.req_to_token[\n                req.req_pool_idx, : req.extend_range.end\n            ]\n            req.prefix_indices = kv_indices.to(dtype=torch.int64, copy=True)\n            return\n\n        token_ids = req.get_fill_ids()\n        cache_len = (\n",
+    ),
+    (
+        "    def _match_pre_processor(self, params: MatchPrefixParams) -> Optional[RadixKey]:\n        \\\"\\\"\\\"Preprocess the key before matching.\\\"\\\"\\\"\n        key = params.key\n\n        if self.disable or len(key) == 0:\n",
+        "    def _match_pre_processor(self, params: MatchPrefixParams) -> Optional[RadixKey]:\n        \\\"\\\"\\\"Preprocess the key before matching.\\\"\\\"\\\"\n        key = params.key\n\n        # q38-engine:radix-quarantine-match\n        # The adapter sets this process-local latch on the first repeated\n        # raw-token-zero event. SGLang's generic radix cache has no concept of\n        # Q38 lineage quarantine, so a normal matcher could revive the same\n        # corrupt prefix on the next request. Returning None is the existing\n        # fail-closed empty-match contract; the latch clears only on restart.\n        if os.environ.get(\\\"Q38_RADIX_FORCE_MISS\\\", \\\"0\\\") == \\\"1\\\":\n            return None\n\n        if self.disable or len(key) == 0:\n",
+    ),
+)
+
+# The replacement literals above use escaped quotes so they remain readable
+# inside this module. Normalize those escapes before handing the anchors to
+# the transactional queue (the vendor source contains plain quote bytes).
+MAMBA_RADIX_REPLACEMENTS = tuple(
+    (old.replace(r'\"', '"'), new.replace(r'\"', '"'))
+    for old, new in MAMBA_RADIX_REPLACEMENTS
+)
+
+
 def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
     specs = {spec.patch_id: spec for spec in load_specs(manifest)}
     patch_plan = (
         ("003-q38-raw-token-boundary", TARGET, REPLACEMENTS),
         ("004-q38-runtime-lifecycle", SCHEDULER_TARGET, SCHEDULER_REPLACEMENTS),
         ("005-q38-graph-mamba-reset", GRAPH_BUFFER_TARGET, GRAPH_BUFFER_REPLACEMENTS),
+        ("006-q38-radix-quarantine", MAMBA_RADIX_TARGET, MAMBA_RADIX_REPLACEMENTS),
     )
     results: list[dict[str, object]] = []
     for patch_id, target, replacements in patch_plan:

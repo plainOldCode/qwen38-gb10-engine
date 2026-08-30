@@ -460,3 +460,26 @@ The paired hardware-preflight native-256K run, eight-hour mixed-traffic soak,
 full lifecycle matrix on A7, expanded QSA boundary/reference coverage, and
 DeepSeek-relative throughput/tokens-per-joule gates are still required before
 M6/M7 can close.
+
+## 2026-08-30 radix-lineage quarantine containment
+
+The canary containment path now also closes the cache-revival gap observed in
+the raw-canary9 audit.  Patch `006-q38-radix-quarantine` is applied to the
+immutable `mamba_radix_cache.py` source with input digest
+`c90dd4f835b273673b9e2289624023469719041b6499b779818f3e5f4da455cb` and
+post-write digest
+`85794d701b998d55d0c0a187746dad36c87d305b86156d710ce8f550bac40bab`.
+Finished and chunked-unfinished cache paths honor the request's
+`skip_radix_cache_insert` marker, and the matcher returns its existing empty
+match when the process-local `Q38_RADIX_FORCE_MISS=1` latch is set after a
+repeated raw token-zero event.  `SGLANG_RADIX_FORCE_MISS=1` remains emitted as
+a compatibility diagnostic for an upstream implementation that may expose
+the generic name.
+
+The candidate image `qwen38-gb10-engine:graph-mamba-reset-v3` passed the
+in-image unit/patch queue (141 tests, two live tests skipped) and has been
+synchronized to the worker.  It is intentionally not promoted while the
+graph-mamba-reset-v2 native-256K soak is active, so the running correctness
+evidence remains attributable to one immutable image.  A new candidate soak,
+paired throughput run, and cache-hit/quarantine regression probe are required
+after a separately approved service replacement.

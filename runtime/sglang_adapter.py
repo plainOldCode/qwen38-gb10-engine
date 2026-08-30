@@ -241,6 +241,10 @@ class Q38SGLangAdapter:
             if self._radix_miss_forced:
                 return
             os.environ["SGLANG_RADIX_FORCE_MISS"] = "1"
+            # Q38's downstream Mamba radix matcher consumes this namespaced
+            # latch directly. Keep the generic SGLang name as a diagnostic
+            # compatibility signal for trees that implement it upstream.
+            os.environ["Q38_RADIX_FORCE_MISS"] = "1"
             self._radix_miss_forced = True
         logger.critical(
             "Q38 raw-token containment enabled SGLANG_RADIX_FORCE_MISS=1; "

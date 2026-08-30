@@ -8,7 +8,7 @@ from pathlib import Path
 
 from patches.queue import PatchSpec, apply_text_replacement, apply_text_replacements, load_specs
 from engine.q38_gb10.errors import PatchError
-from patches.apply_runtime import GRAPH_BUFFER_REPLACEMENTS
+from patches.apply_runtime import GRAPH_BUFFER_REPLACEMENTS, MAMBA_RADIX_REPLACEMENTS
 
 
 class PatchTests(unittest.TestCase):
@@ -106,6 +106,29 @@ class PatchTests(unittest.TestCase):
             self.assertIn("slot.buffer[:raw_n].zero_()", content)
             self.assertIn('slot.name in {', content)
             self.assertEqual(hashlib.sha256(content.encode()).hexdigest(), spec.post_sha256)
+
+    def test_radix_quarantine_blocks_insert_and_match(self):
+        original = (
+            "    def cache_finished_req(\n"
+            "        self, req: Req, is_insert: bool = True, *, kv_len_to_handle: int\n"
+            "    ) -> None:\n"
+            "        \"\"\"Cache request when it finishes.\"\"\"\n"
+            "        if self.disable:\n"
+            "        token_ids = req.get_fill_ids()\n"
+            "        cache_len = (\n"
+            "    def _match_pre_processor(self, params: MatchPrefixParams) -> Optional[RadixKey]:\n"
+            "        \"\"\"Preprocess the key before matching.\"\"\"\n"
+            "        key = params.key\n"
+            "\n"
+            "        if self.disable or len(key) == 0:\n"
+        )
+        updated = original
+        for before, after in MAMBA_RADIX_REPLACEMENTS:
+            updated = updated.replace(before, after, 1)
+        self.assertIn("q38-engine:radix-quarantine-finished", updated)
+        self.assertIn("q38-engine:radix-quarantine-unfinished", updated)
+        self.assertIn("q38-engine:radix-quarantine-match", updated)
+        self.assertIn('os.environ.get("Q38_RADIX_FORCE_MISS", "0")', updated)
 
 
 if __name__ == "__main__":

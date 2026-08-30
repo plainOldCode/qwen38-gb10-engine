@@ -96,6 +96,23 @@
       "reason": "Clear graph-resident Mamba tracking heads when a verify/idle ForwardBatch carries None, preventing prior request metadata from being replayed into a later graph launch.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe"],
       "rollback": "Use the previous immutable image; never edit a serving container."
+    },
+    {
+      "id": "006-q38-radix-quarantine",
+      "kind": "replace",
+      "target": "python/sglang/srt/mem_cache/mamba_radix_cache.py",
+      "expected_sha256": "c90dd4f835b273673b9e2289624023469719041b6499b779818f3e5f4da455cb",
+      "post_sha256": "85794d701b998d55d0c0a187746dad36c87d305b86156d710ce8f550bac40bab",
+      "anchors": [
+        "def cache_finished_req(",
+        "def cache_unfinished_req(",
+        "def _match_pre_processor(",
+        "req.get_fill_ids()"
+      ],
+      "marker": "q38-engine:radix-quarantine-match",
+      "reason": "Honor a raw-token quarantine for both cache insertion and subsequent Mamba radix matching; a failed request must not revive the same prefix on the next request.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe"],
+      "rollback": "Use the previous immutable image; never edit a serving container."
     }
   ]
 }
