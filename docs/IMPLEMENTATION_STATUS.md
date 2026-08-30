@@ -1042,3 +1042,27 @@ state/graph transition. The soak harness now accepts an externally captured
 paired clock/MTU report (`--hardware-preflight-report`) so future container
 runs do not require mounting SSH credentials; the host report for this attempt
 is `/tmp/q38-evidence-v5/v9-a7-host-preflight/paired-preflight.json`.
+
+## 2026-08-31 scheduler-guard-v9 A7 bounded mixed-soak reproduction
+
+The fresh v9 A7 process was rerun with the exact runtime tokenizer and an
+externally captured paired clock/MTU preflight report. The eight traffic
+classes covered native-256K thinking/tools, the 190K cached-prefix extension,
+120K and 32K thinking, a 1K non-thinking control, and 40K→45K→50K cache growth.
+Four requests were admitted per cycle with `prefill_max_requests=1` and 128
+output tokens.
+
+The bounded run completed 26 cycles (104 raw-token-observable responses) in
+1,298.48 seconds. Prompt/response token counts were exact; request errors,
+non-finite values, and repeated raw token-ID-0 detections were all zero. The
+paired preflight passed with head/worker current SM clocks of 1,982/1,969 MHz
+under the intentional 2,000 MHz cap and CX7 MTU 9000 on both links. The
+artifact and both rank logs are preserved at
+`/tmp/q38-evidence-v5/v9-a7-soak-repro2/` and the reviewed summary is
+`results/2026-08-31-v9-a7-bounded-soak.md`.
+
+This is a clean bounded reproduction after the earlier v9 mixed-soak failure,
+but it is not an M6 pass: the required eight-hour native-256K soak,
+lifecycle/recovery evidence, post-ready JIT audit, and Hermes C1 check remain
+open. M7 remains blocked on those correctness gates and the paired
+DeepSeek-relative throughput/tokens-per-joule comparison.
