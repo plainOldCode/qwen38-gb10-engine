@@ -158,3 +158,31 @@ target verify, and reject or eagerly rebuild a batch when an epoch or lineage
 does not match. A minimal upstream regression should run two long prefills
 concurrently through C1→C2→C1, compare against serialized eager output, and
 assert finite logits, valid raw token IDs, and no stale Mamba/QSA metadata.
+
+## Stable MTP state-slot ownership candidate (patch 012)
+
+The pinned SGLang source also contains a narrower ownership defect in
+`HybridLinearAttnBackend.update_mamba_state_after_mtp_verify()`. The method
+receives `req_pool_indices` from the verify batch, deletes it, and obtains
+`state_indices_tensor` from the mutable
+`linear_attn_backend.forward_metadata.mamba_cache_indices`. With overlap
+enabled, that metadata can already describe a newer compacted batch when the
+older verify result is committed. A stale slot write can corrupt a GDN/Mamba
+state and later surface as non-finite target logits or a repeated raw token-ID
+0 run; the parser and tokenizer remain downstream observers.
+
+Q38 patch `012-q38-stable-mamba-state-slot` re-derives
+`req_pool.get_mamba_indices(req_pool_indices[:request_number])` and applies the
+pool's virtual-to-physical translation before the fused scatter. It rejects a
+missing or undersized request-slot vector rather than silently falling back to
+mutable metadata. The patch is intentionally kept in the downstream image
+until an upstream implementation and regression test are available.
+
+The minimal upstream test should launch two overlapping NEXTN verify batches,
+mutate/replace `forward_metadata` between launch and commit, and assert that
+the first result writes only the Mamba slots resolved from its captured
+`req_pool_indices`. It should cover both the static and unified pools, virtual
+slot translation, C1/C2 compaction, and the direct DFlash/DSpark callers. A
+long-context thinking/tools BANG loop should then remain finite with radix
+reuse enabled; a raw-token canary is useful integration evidence but is not a
+substitute for the slot-level test.

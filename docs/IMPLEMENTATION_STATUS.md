@@ -906,3 +906,51 @@ detections were 0, and non-finite numeric values were 0. The completion was
 This closes the native startup and one-cycle overlap validation for the
 downstream containment slice. M6's native-256K eight-hour soak and M7's paired
 DeepSeek-relative C1/C4/C6 throughput and tokens/J gates remain open.
+
+## 2026-08-30 scheduler-guard-v8 stable MTP state-slot rebinding
+
+The v7 100-cycle BANG run localized the remaining recurrence to the overlap
+MTP commit boundary: it completed nine cycles and then recorded
+`NaN detected in verify: target model logits`, followed by the fail-closed raw
+ID-0 canary. The same A1 run with Mamba radix reuse disabled stayed finite for
+the two cycles completed, which made radix/state-slot ownership the next
+source-level candidate rather than an NVFP4-KV explanation.
+
+Inspection of the pinned SGLang implementation found that
+`HybridLinearAttnBackend.update_mamba_state_after_mtp_verify()` accepted
+`req_pool_indices` but immediately discarded it, then read the mutable
+`forward_metadata.mamba_cache_indices`. Overlap scheduling can replace that
+metadata after verify launch and before the result-copy callback. Patch
+`012-q38-stable-mamba-state-slot` now re-derives the physical Mamba slots from
+the verify request IDs and translates virtual IDs exactly once; it fails closed
+if the caller does not provide a complete request-slot vector. This is the
+downstream integration patch in this repository. The generic ownership fix
+belongs upstream in SGLang and should be proposed with a minimal overlap
+regression fixture.
+
+The immutable image `qwen38-gb10-engine:scheduler-guard-v8` has ID
+`sha256:7095368c889293d3756ee9a9d80e33a04aad49b64df6fbb53eb849b221e18900`;
+the same image and patched source digest (`8918212f...0bbde`) are present on
+both Sparks. It reports runtime NCCL 2.30.7, FP8 E4M3 KV, native
+`max_model_len=262144`, A4 NEXTN 3/1/4, and the intentional 2000 MHz cap.
+
+With radix reuse enabled, the exact-tokenizer thinking/tools BANG workload
+(132,000 cached + 33,000 fresh-tail target, 128 output tokens) passed 1/1,
+10/10, and 100/100 cycles. The 100-cycle artifact reports exact prompt and
+response counts, observable raw IDs, `detections=0`, and
+`nonfinite_numeric_values=0`; it is retained at
+`/tmp/q38-evidence-v4/bang-100-v8/`.
+
+The ten-case lifecycle matrix, streaming smoke, and structured tool-call
+smoke also passed on v8. Exact paired warmup at shapes 128/1,024/4,096/16,384
+passed with no request/non-finite errors and both head and worker cache
+postconditions; its artifact is
+`/tmp/q38-evidence-v4/warmup-exact/warmup.json`. The native-256K mixed-traffic
+8-hour soak has now been started as detached client `q38-v8-soak`; its
+progress and final artifact are written below
+`/tmp/q38-evidence-v4/soak-v8/`.
+
+These results close the 100-cycle correctness and warmup slice for v8, but M6
+remains open until the soak completes and the final post-ready/JIT and Hermes
+C1 checks are recorded. M7 remains open until paired DeepSeek-relative C1/C4/C6
+throughput and tokens/J exceed all release thresholds.
