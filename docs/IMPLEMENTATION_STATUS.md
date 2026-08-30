@@ -803,3 +803,32 @@ concurrency 1/2/4 and 1.747/2.365/3.172 head-rail tokens/J; the raw artifact
 is `/tmp/q38-evidence-v3/graph-isolation-v3-a4-rebuild-c6/`. These numbers
 are operational evidence only; the paired DeepSeek-relative M7 gate remains
 open.
+
+## 2026-08-30 A4 QSA parity and complete lifecycle matrix
+
+While the rebuilt A4 service remained healthy, the runtime-image QSA parity
+fixture was executed on CUDA with the exact optimized operators. All seven
+checks passed with finite outputs: BF16 sparse-GQA prefill and chunk-prefill,
+FP8 E4M3 sparse-GQA prefill and chunk-prefill, the SM121 empty-selected-KV
+boundary, and MQA prefill/decode. The fixture also exercised prefill/decode/
+verify phases, batch transitions 1/2/4/6, page/tracking boundaries, pointer
+alignments 16/32/64, and context boundaries 63/64/65 through 255/256/257.
+Maximum absolute errors were 0.015625 or lower for sparse-GQA, exactly zero at
+the empty-KV boundary, and below 1e-6 for MQA. The machine-readable artifact
+is `/tmp/q38-evidence-v3/graph-isolation-v3-a4-qsa-parity/qsa-parity.json`.
+
+The same A4 instance then ran the full one-cycle BANG-001 lifecycle matrix.
+All ten variants passed with zero request errors and zero non-finite values:
+normal completion, client disconnect, abort-all, retract/continue,
+immediate retry, cache eviction/flush, C4-to-C1, effective-max-to-C1,
+tracking-boundary, and page-boundary. The service remained healthy (HTTP 200)
+after every control. Streaming disconnect/abort/retract/cache-eviction cases
+cannot expose post-disconnect raw IDs by design, so their evidence is scoped to
+the lifecycle control and health result; the remaining response cases include
+exact raw-token observations. The artifact is
+`/tmp/q38-evidence-v3/graph-isolation-v3-a4-lifecycle-full/bang-001-lifecycle.json`.
+
+These runs close the current A4 numerical-parity and lifecycle evidence slice,
+but they do not close M6 or M7. The native-256K eight-hour soak has not yet
+returned a passing artifact, and the paired DeepSeek-relative performance run
+still has to exceed all C1/C4/C6 throughput and tokens/J thresholds.

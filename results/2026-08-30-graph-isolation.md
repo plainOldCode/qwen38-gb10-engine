@@ -119,3 +119,28 @@ not a paired power result) had exact prompts, zero request errors, and zero
 non-finite values: aggregate 24.17/42.27/56.13 tok/s and head-rail
 1.747/2.365/3.172 tokens/J at concurrency 1/2/4. Artifact:
 `/tmp/q38-evidence-v3/graph-isolation-v3-a4-rebuild-c6/`.
+
+## A4 QSA parity and full lifecycle evidence
+
+The rebuilt A4 runtime-image parity fixture passed all seven CUDA checks with
+finite results: BF16 sparse-GQA prefill/chunk-prefill, FP8 E4M3
+sparse-GQA prefill/chunk-prefill, the SM121 empty-selected-KV boundary, and
+MQA prefill/decode. The fixture covered prefill/decode/verify phases, batch
+1/2/4/6 transitions, page size 64, tracking interval 64, pointer alignments
+16/32/64, and context boundaries 63/64/65, 127/128/129, and 255/256/257.
+The largest sparse-GQA error was 0.015625; the empty-KV result was exactly
+zero; and MQA errors were below 1e-6. Raw artifact:
+`/tmp/q38-evidence-v3/graph-isolation-v3-a4-qsa-parity/qsa-parity.json`.
+
+The same service passed the complete one-cycle lifecycle matrix (10/10):
+normal completion, disconnect, abort-all, retract/continue, immediate retry,
+cache eviction/flush, C4-to-C1, effective-max-to-C1, tracking boundary, and
+page boundary. Every case reported `status=pass`, zero non-finite values, and
+the service stayed healthy after each control. Raw IDs are intentionally not
+observable after a client disconnect or an interrupted streaming control; the
+matrix records that scope explicitly and verifies health/control semantics.
+Raw artifact:
+`/tmp/q38-evidence-v3/graph-isolation-v3-a4-lifecycle-full/bang-001-lifecycle.json`.
+
+This is diagnostic A4 fallback evidence, not a release result: the native-256K
+eight-hour soak and DeepSeek-relative throughput/energy gates remain open.
