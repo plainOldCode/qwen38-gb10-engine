@@ -1,0 +1,58 @@
+# SGLang upstream handoff: graph-resident Mamba tracking fields
+
+This note separates the Qwen3.8/GB10 downstream containment patch from a
+possible generic SGLang change. The running service is an immutable SGLang
+image; the Q38 repository applies patch 005 during image construction.
+
+## Observed integration defect
+
+In the pinned SGLang source (`python/sglang/srt/model_executor/cuda_graph_buffer_registry.py`, input SHA-256
+`28fbde4e1e9f2824928b29283690fed9e7f38cac435d416f355fb92d8ea346fd`),
+`CudaGraphBufferRegistry.fill_from()` skips a slot when
+`getattr(forward_batch, slot.name, None)` is `None`. The registry buffer is
+long-lived across CUDA Graph replays, so this leaves the previous request's
+active prefix in `mamba_track_indices`, `mamba_track_mask`, or
+`mamba_track_seqlens`. The legacy input-buffer path clears those heads.
+
+The speculative verify path intentionally sets the Mamba mask and sequence
+length fields to `None`. A later compacted C1 replay can therefore consume
+stale tracking metadata from a previous C2 batch. On Qwen3.8/SM121 this was
+observed before detokenization as a consecutive token-ID-0 run, rendered by
+the tokenizer as `!!!!`. An isolated ID 0 is valid punctuation and is not the
+failure condition.
+
+## Downstream containment
+
+Patch `005-q38-graph-mamba-reset` mirrors the legacy contract: when a tracked
+slot receives `None`, it zeroes the active raw prefix before continuing. The
+patch is anchor-checked, idempotent, and post-digest checked in
+`patches/manifest.json`; it is applied by `patches/apply_runtime.py` to the
+immutable image, never to a serving container.
+
+## Minimal upstream regression fixture
+
+An upstream test should allocate a registry with Mamba tracking enabled,
+populate all three tracking slots for a C2 batch, then call `fill_from()` for
+a C1/verify batch whose tracking fields are `None`. It should assert that the
+active C1 prefix is zero and that the padded tail still obeys each slot's
+padding policy. The fixture should then replay the C1 graph and verify that
+the buffer contains no prior C2 tracking values. This test does not require a
+Qwen checkpoint or token-level assertions.
+
+The Q38 external reproducer remains useful as an integration check:
+
+* A7 `tracking-boundary` passes after patch 005;
+* exact-tokenizer thinking+tools BANG-001 passes 100/100 C1→C2→C1 cycles;
+* decode logs show CUDA Graph replay with non-zero NEXTN acceptance and no
+  repeated-zero detection.
+
+Evidence is under
+`.cache/q38-engine/triton/q38-evidence-v3/graph-mamba-reset-a7-tracking/` and
+`.cache/q38-engine/triton/q38-evidence-v3/graph-mamba-reset-a7-bang100/`.
+
+These results validate the downstream fix for the observed reproducer. They
+do not by themselves prove every graph/state corruption has this cause. An
+upstream PR should carry the minimal buffer-level test, the source-level
+explanation, and a reproduction against the affected SGLang revision; the
+Q38 image can keep patch 005 until the upstream change is released and the
+same A7/lifecycle matrix passes without the downstream patch.
