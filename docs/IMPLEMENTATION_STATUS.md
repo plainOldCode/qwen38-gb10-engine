@@ -996,11 +996,36 @@ immutable image build. This is a fail-closed containment measure, not proof
 that the indexer or scheduler is correct; the generic ownership and upstream
 regression requirements are recorded in `docs/UPSTREAM_HANDOFF.md`.
 
-An A4 diagnostic process with `SGLANG_ENABLE_ASYNC_ASSERT=1` has so far passed
-48 mixed native-256K cycles (192 raw-token-observable responses, zero request
-errors, zero non-finite values, and zero zero-token detections) and remains an
-in-progress diagnostic soak. The added asynchronous device assertion may
-change timing, so it cannot close M6. A fresh production-like run without
-that diagnostic toggle is required after the v9 image is rebuilt; M6's
-eight-hour native-256K gate and M7's paired DeepSeek-relative throughput and
-tokens/J gates remain open.
+The A4 diagnostic process with `SGLANG_ENABLE_ASYNC_ASSERT=1` subsequently
+failed at cycle 58 after 2,737.56 seconds (four request errors; first failure
+was the `190k-prefix-extension` member). The worker log contained the expected
+asynchronous `NaN detected! sampler: next_token_logits` device-side assertion.
+This toggle changes detection timing only and is not a fix; the failure
+artifact is `/tmp/q38-evidence-v4/diag-async/native-256k-soak-progress.json`.
+
+## 2026-08-31 scheduler-guard-v9 A7 graph-safe validation
+
+Patch 013 was included in `qwen38-gb10-engine:scheduler-guard-v9`, whose
+immutable image ID is
+`sha256:505599d44c2c7759d623d41e9e7732f0498fb064c3b655b850d976c6fc7c3050`.
+The same ID is synchronized to head and worker. The image carries the QSA
+finite-normalizer guard (source post-digest
+`83a887a2c57ffd6ae78c18d2b7cfbb7e21aa19c56deefe62b06fd7b16a894455`), runtime
+NCCL 2.30.7, FP8 E4M3 KV, native 262,144 context, and the intentional 2,000
+MHz cap.
+
+The A7 `a7-production-graph-safe` profile is serving with
+`prefill_max_requests=1`, target CUDA-Graph decode buckets C1--C5, eager
+draft decode, target-verify graph enabled, and eager fallback above C5. A
+one-cycle exact-tokenizer BANG diagnostic completed without an error, raw
+token-ID-0 run, or non-finite value. The exact 100-cycle C1→C2→C1 run then
+completed 100/100 cycles: cached prompt 120,000 tokens, fresh prompt 153,015
+tokens, exact provider response counts, raw IDs observable, repeated-zero
+detections 0, and non-finite values 0. The artifact is preserved at
+`/tmp/q38-evidence-v5/v9-a7-exact-bang100/artifacts/`.
+
+This closes the bounded A7 BANG gate and passes the prior v8 cycle-58 failure
+boundary, but it does not close M6: the native-256K mixed eight-hour soak,
+full lifecycle/recovery matrix, post-ready JIT audit, and Hermes C1 check are
+still required. M7 remains open until the identical DeepSeek C1/C4/C6
+throughput and tokens/J thresholds are exceeded.

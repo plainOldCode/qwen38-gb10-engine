@@ -516,8 +516,13 @@ representative Hermes C1 workload.
 The first v8 native-256K mixed-traffic attempt remains a recorded failure, not
 partial credit: four concurrent thinking/tool requests reached a sampler
 `next_token_logits` NaN at cycle 32 and were rejected by the raw-token canary.
-M6 must be rerun from a fresh process after this high-concurrency
-prefill/verify reproducer is isolated and fixed.
+The later async diagnostic also failed at cycle 58.  A fresh v9 A7 process
+with serialized prefill admission (`prefill_max_requests=1`), eager draft
+decode, target C1--C5 graphs, and the QSA finite-normalizer containment patch
+passed the exact-tokenizer 100-cycle BANG gate, including the former
+cycle-58 boundary.  This is a bounded containment result; M6 still requires
+the native-256K eight-hour soak, full lifecycle/recovery evidence, and the
+post-ready JIT audit.
 
 ### M7: Performance and tokens/J release
 
