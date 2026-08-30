@@ -256,6 +256,9 @@ class Q38SGLangAdapter:
         rid = _request_id(req)
         with self._lock:
             started = self._started.pop(rid, None)
+        # Clear callback-continuation state even when the diagnostic slot was
+        # unavailable and the fallback canary was used.
+        self.fallback_canary.reset(rid)
         if not started:
             return
         try:
@@ -272,6 +275,7 @@ class Q38SGLangAdapter:
         rid = _request_id(req)
         with self._lock:
             started = self._started.pop(rid, None)
+        self.fallback_canary.reset(rid)
         if not started:
             return
         try:

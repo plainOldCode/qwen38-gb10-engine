@@ -76,6 +76,11 @@ class RawTokenCanary:
         self._zero_observations = 0
         self._requests: set[str] = set()
         self._observations: list[TokenObservation] = []
+        # SGLang may call the result processor once per generated token (the
+        # non-speculative prefill path does exactly that).  Keep only the
+        # trailing zero-run length per request so a run split across callback
+        # boundaries is still detected before the next token is appended.
+        self._trailing_zero_runs: dict[str, int] = {}
         self._lock = RLock()
 
     def observe(
@@ -100,6 +105,10 @@ class RawTokenCanary:
         observation_metadata = dict(metadata or {})
         observation_metadata.setdefault("generated_only", generated_only)
         observation_metadata.setdefault("prompt_length", prompt_length if generated_only else 0)
+        with self._lock:
+            prior_trailing_zero_run = self._trailing_zero_runs.get(request_id, 0)
+        if prior_trailing_zero_run:
+            observation_metadata.setdefault("prior_zero_run_length", prior_trailing_zero_run)
         positions = tuple(index for index, token_id in enumerate(ids) if token_id == self.zero_token_id)
         runs: list[tuple[int, int]] = []
         run_start: int | None = None
@@ -114,12 +123,16 @@ class RawTokenCanary:
         if run_start is not None:
             runs.append((run_start, len(ids) - run_start))
         zero_run_lengths = tuple(length for _, length in runs)
-        anomaly_positions = tuple(
-            index
-            for start, length in runs
-            if length >= self.zero_run_threshold
-            for index in range(start, start + length)
-        )
+        anomaly_indices: list[int] = []
+        for run_index, (start, length) in enumerate(runs):
+            # Only the leading run can continue a previous callback.  Later
+            # runs are wholly contained in this observation and use their
+            # local length as before.
+            effective_length = length + prior_trailing_zero_run if run_index == 0 and start == 0 else length
+            if effective_length < self.zero_run_threshold:
+                continue
+            anomaly_indices.extend(range(start, start + length))
+        anomaly_positions = tuple(anomaly_indices)
         observation = TokenObservation(
             request_id=request_id,
             token_ids=ids,
@@ -133,6 +146,19 @@ class RawTokenCanary:
         )
         with self._lock:
             self._observations.append(observation)
+            if ids and ids[-1] == self.zero_token_id:
+                trailing = 0
+                for token_id in reversed(ids):
+                    if token_id != self.zero_token_id:
+                        break
+                    trailing += 1
+                self._trailing_zero_runs[request_id] = (
+                    prior_trailing_zero_run + trailing
+                    if trailing == len(ids)
+                    else trailing
+                )
+            else:
+                self._trailing_zero_runs.pop(request_id, None)
             if observation.has_zero_token:
                 self._zero_observations += 1
             if observation.corrupted:
@@ -141,6 +167,16 @@ class RawTokenCanary:
         if observation.corrupted and self.on_detection is not None:
             self.on_detection(observation)
         return observation
+
+    def reset(self, request_id: str) -> None:
+        """Forget callback-continuation state after request lifecycle end.
+
+        Observations remain available for evidence, but a reused request ID
+        must not inherit a zero run from an earlier request.
+        """
+
+        with self._lock:
+            self._trailing_zero_runs.pop(str(request_id), None)
 
     @property
     def detections(self) -> int:

@@ -279,12 +279,14 @@ class EngineRuntime:
             raise StateError("quarantined or invalid request must be drained explicitly")
         lineage = self.state.release(handle, retain_lineage=retain_lineage)
         self._handles.pop(request_id, None)
+        self.canary.reset(request_id)
         self._update_slot_gauge()
         return lineage
 
     def abort(self, request_id: str, *, reason: str = "abort") -> None:
         handle = self._handle(request_id)
         self.state.invalidate(handle, reason=reason)
+        self.canary.reset(request_id)
         self._update_slot_gauge()
 
     def drain(self, request_id: str) -> None:
@@ -296,6 +298,7 @@ class EngineRuntime:
             raise StateError("drain is reserved for invalid or quarantined requests")
         self.state.release(handle, retain_lineage=False)
         self._handles.pop(request_id, None)
+        self.canary.reset(request_id)
         self._update_slot_gauge()
 
     def snapshot(self) -> dict[str, Any]:

@@ -61,6 +61,25 @@ class CanaryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RawTokenCanary(zero_run_threshold=0)
 
+    def test_zero_run_crosses_callback_boundaries(self):
+        seen = []
+        canary = RawTokenCanary(on_detection=seen.append)
+        self.assertFalse(canary.observe("r1", [0]).corrupted)
+        self.assertFalse(canary.observe("r1", [0]).corrupted)
+        final = canary.observe("r1", [0])
+        self.assertTrue(final.corrupted)
+        self.assertEqual(final.zero_positions, (0,))
+        self.assertEqual(final.anomaly_positions, (0,))
+        self.assertEqual(final.metadata["prior_zero_run_length"], 2)
+        self.assertEqual(len(seen), 1)
+
+    def test_reset_prevents_reused_request_id_from_inheriting_run(self):
+        canary = RawTokenCanary()
+        canary.observe("r1", [0])
+        canary.observe("r1", [0])
+        canary.reset("r1")
+        self.assertFalse(canary.observe("r1", [0]).corrupted)
+
 
 if __name__ == "__main__":
     unittest.main()
