@@ -8,7 +8,11 @@ from pathlib import Path
 
 from patches.queue import PatchSpec, apply_text_replacement, apply_text_replacements, load_specs
 from engine.q38_gb10.errors import PatchError
-from patches.apply_runtime import GRAPH_BUFFER_REPLACEMENTS, MAMBA_RADIX_REPLACEMENTS
+from patches.apply_runtime import (
+    GRAPH_BUFFER_REPLACEMENTS,
+    MAMBA_RADIX_REPLACEMENTS,
+    QSA_VARLEN_REPLACEMENTS,
+)
 
 
 class PatchTests(unittest.TestCase):
@@ -129,6 +133,21 @@ class PatchTests(unittest.TestCase):
         self.assertIn("q38-engine:radix-quarantine-unfinished", updated)
         self.assertIn("q38-engine:radix-quarantine-match", updated)
         self.assertIn('os.environ.get("Q38_RADIX_FORCE_MISS", "0")', updated)
+
+    def test_qsa_empty_selected_kv_is_finite_and_marked(self):
+        before, after = QSA_VARLEN_REPLACEMENTS[0]
+        original = (
+            "@triton.jit\n"
+            "def kernel():\n"
+            "    running_sum = 0.0\n"
+            + before
+            + "def qsa_sm121_varlen_attention():\n"
+        )
+        updated = original.replace(before, after, 1)
+        self.assertIn("q38-engine:qsa-varlen-kernel", updated)
+        self.assertIn("q38-engine:qsa-empty-kv-finite", updated)
+        self.assertIn("valid = (kv_end > kv_start) & (running_sum > 0.0)", updated)
+        self.assertIn("output = tl.where(finite & valid, output, 0.0)", updated)
 
 
 if __name__ == "__main__":

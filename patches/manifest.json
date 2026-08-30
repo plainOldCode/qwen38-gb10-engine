@@ -21,13 +21,14 @@
       "kind": "assert",
       "target": "python/sglang/srt/layers/attention/qsa/sm121_varlen.py",
       "expected_sha256": "cccb29e4e831c3ccb89da67814bd2f1f40984590f486a672b9c335bcd5c96a2a",
+      "post_sha256": "edd48f3e4f7a9e889d4537374ad95ee9d5953384e2a4199056546e6bc6cceada",
       "anchors": [
         "def qsa_sm121_varlen_attention",
         "_qsa_one_query_varlen_kernel",
         "sm121"
       ],
       "marker": "q38-engine:qsa-varlen-kernel",
-      "reason": "The packed one-query Triton SM121 QSA fallback is a required candidate path.",
+      "reason": "The packed one-query Triton SM121 QSA fallback is required and must carry the finite empty-KV boundary guard.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
       "rollback": "Disable the downstream image and return to the pinned vendor image."
     },
@@ -111,6 +112,22 @@
       ],
       "marker": "q38-engine:radix-quarantine-match",
       "reason": "Honor a raw-token quarantine for both cache insertion and subsequent Mamba radix matching; a failed request must not revive the same prefix on the next request.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe"],
+      "rollback": "Use the previous immutable image; never edit a serving container."
+    },
+    {
+      "id": "007-q38-qsa-empty-kv-finite",
+      "kind": "replace",
+      "target": "python/sglang/srt/layers/attention/qsa/sm121_varlen.py",
+      "expected_sha256": "cccb29e4e831c3ccb89da67814bd2f1f40984590f486a672b9c335bcd5c96a2a",
+      "post_sha256": "edd48f3e4f7a9e889d4537374ad95ee9d5953384e2a4199056546e6bc6cceada",
+      "anchors": [
+        "running_sum > 0.0",
+        "tl.store(",
+        "qsa_sm121_varlen_attention"
+      ],
+      "marker": "q38-engine:qsa-empty-kv-finite",
+      "reason": "Close the empty selected-KV softmax boundary before NaN attention can become a repeated token-ID-0 stream on SM121.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe"],
       "rollback": "Use the previous immutable image; never edit a serving container."
     }

@@ -26,6 +26,7 @@ TARGET = "python/sglang/srt/managers/scheduler_components/batch_result_processor
 SCHEDULER_TARGET = "python/sglang/srt/managers/scheduler.py"
 GRAPH_BUFFER_TARGET = "python/sglang/srt/model_executor/cuda_graph_buffer_registry.py"
 MAMBA_RADIX_TARGET = "python/sglang/srt/mem_cache/mamba_radix_cache.py"
+QSA_VARLEN_TARGET = "python/sglang/srt/layers/attention/qsa/sm121_varlen.py"
 
 
 REPLACEMENTS: tuple[tuple[str, str], ...] = (
@@ -310,6 +311,14 @@ MAMBA_RADIX_REPLACEMENTS = tuple(
 )
 
 
+QSA_VARLEN_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        """    output = accumulator / tl.where(running_sum > 0.0, running_sum, 1.0)\n    tl.store(\n""",
+        """    # q38-engine:qsa-varlen-kernel\n    # q38-engine:qsa-empty-kv-finite\n    # Empty selected-KV (or a 0 running_sum) must not divide through -inf\n    # softmax state: that yields NaN attention, NaN logits, then token id 0\n    # (`!`) until max_tokens and can poison later radix hits.\n    valid = (kv_end > kv_start) & (running_sum > 0.0)\n    output = accumulator / tl.where(valid, running_sum, 1.0)\n    finite = output == output\n    output = tl.where(finite & valid, output, 0.0)\n    tl.store(\n""",
+    ),
+)
+
+
 def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
     specs = {spec.patch_id: spec for spec in load_specs(manifest)}
     patch_plan = (
@@ -317,6 +326,7 @@ def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
         ("004-q38-runtime-lifecycle", SCHEDULER_TARGET, SCHEDULER_REPLACEMENTS),
         ("005-q38-graph-mamba-reset", GRAPH_BUFFER_TARGET, GRAPH_BUFFER_REPLACEMENTS),
         ("006-q38-radix-quarantine", MAMBA_RADIX_TARGET, MAMBA_RADIX_REPLACEMENTS),
+        ("007-q38-qsa-empty-kv-finite", QSA_VARLEN_TARGET, QSA_VARLEN_REPLACEMENTS),
     )
     results: list[dict[str, object]] = []
     for patch_id, target, replacements in patch_plan:

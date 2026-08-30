@@ -559,3 +559,26 @@ The machine-readable fail-closed audit is preserved at
 `/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-release-gate/release-gate.json`;
 its correctness and performance sections remain `passed=false` for the
 failures above.
+
+## 2026-08-30 Mia-main kernel cross-check
+
+The current Mia `main` recipe was compared read-only with the pinned Q38
+vendor input.  It retains the SM121 packed Triton route and adds a finite
+boundary around the QSA varlen softmax when the selected-KV range is empty or
+its running sum is zero.  The guard prevents an invalid `-inf/0` attention
+result from becoming NaN logits and, downstream, a repeated token-ID-0 run.
+The Q38 tree records this as patch `007-q38-qsa-empty-kv-finite` with input
+digest `cccb29e4e831c3ccb89da67814bd2f1f40984590f486a672b9c335bcd5c96a2a`
+and postcondition
+`edd48f3e4f7a9e889d4537374ad95ee9d5953384e2a4199056546e6bc6cceada`.
+The patch is intentionally separate from the graph-Mamba and radix
+containment patches so a future live result can attribute any change in the
+C6 recurrence.  It has passed the repository patch fixture; the image rebuild,
+QSA execution parity, and live A7/C6 probes remain required before treating it
+as a fix.
+
+The same comparison reinforces the ownership boundary: SGLang owns generic
+QSA/scheduler/kernel behavior, while this repository owns the pinned route,
+patch transaction, profile, canary, quarantine, and evidence gates.  The
+public SGLang thinking+tools report and Mia's FP8-KV guidance remain incident
+provenance, not a substitute for the Q38 native-256K release gate.

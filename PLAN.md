@@ -70,7 +70,12 @@ prefix reuse, and parser-visible streaming.
    trusted for production. Earlier thinking-and-tools failures disappeared
    when target KV changed to FP8. NVFP4 model weights and NVFP4 KV cache are
    independent choices.
-3. **Unresolved graph/state interaction.** On 2026-08-29 the loop recurred with
+3. **Empty selected-KV numerical boundary.** The current Mia SM121 packed
+   varlen fallback can enter an empty selected-KV range with a zero softmax
+   running sum. Q38 patch 007 closes that boundary to a finite zero output
+   before NaN attention can reach logits. This is a narrow kernel candidate,
+   not a claim that the remaining recurrence is purely numerical.
+4. **Unresolved graph/state interaction.** On 2026-08-29 the loop recurred with
    FP8 KV, the SM121 Triton QSA fallback, speculative attention set to
    `prefill`, ReplaySSM speculation disabled, rejection sampling disabled, and
    Mamba state in float32. A cached continuation and new prefills were followed
@@ -205,6 +210,11 @@ state.
 Keep an SM121-specific QSA route with separate prefill, decode, and NEXTN verify
 fixtures. The current packed one-query Triton varlen kernel is the first
 candidate, not an unquestioned oracle.
+
+The packed fallback must also define the empty selected-KV behavior: a zero
+range or zero running softmax sum produces a finite zero output, never NaN or
+Inf. This boundary is patch 007 in the downstream queue and is tested
+separately from graph/state ownership.
 
 For each QSA kernel, provide a BF16/FP32 PyTorch reference and compare:
 

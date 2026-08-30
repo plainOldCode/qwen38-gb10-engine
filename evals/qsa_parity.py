@@ -38,6 +38,7 @@ def fixture_manifest(*, device: str = "cuda", seed: int = 20260830) -> dict[str,
         "operators": [
             "sparse_gqa_fwd_interface_triton",
             "sparse_gqa_fwd_interface_triton_ck",
+            "qsa_sm121_varlen_attention",
             "qsa_mqa_prefill",
             "qsa_mqa_decode",
         ],
@@ -47,6 +48,7 @@ def fixture_manifest(*, device: str = "cuda", seed: int = 20260830) -> dict[str,
             "tracking_interval": 64,
             "pointer_alignments": [16, 32, 64],
             "batch_transitions": [1, 2, 4, 6],
+            "empty_selected_kv": True,
         },
         "tolerance": {"atol": 0.20, "rtol": 0.20},
         "raw_token_gate": "not applicable; numeric tensor parity only",
@@ -212,6 +214,35 @@ def _gqa_chunk_fixture(torch: Any, *, device: str, kv_format: str) -> dict[str, 
     return {"actual": actual, "expected": expected, "name": f"sparse-gqa-chunk-prefill-{kv_format}"}
 
 
+def _sm121_empty_kv_fixture(torch: Any, *, device: str) -> dict[str, Any]:
+    """Exercise the packed varlen kernel's empty selected-KV contract.
+
+    A zero-width selected range is legal during a graph/eager transition when
+    a request has no visible sparse rows yet.  The optimized kernel must
+    return finite zeros rather than propagating ``-inf / 0`` into logits.
+    """
+
+    from sglang.srt.layers.attention.qsa.sm121_varlen import qsa_sm121_varlen_attention
+
+    q = torch.randn((1, 8, 64), device=device, dtype=torch.bfloat16)
+    k = torch.empty((0, 1, 64), device=device, dtype=torch.bfloat16)
+    v = torch.empty((0, 1, 64), device=device, dtype=torch.bfloat16)
+    cu_q = torch.tensor([0, 1], device=device, dtype=torch.int32)
+    cu_k = torch.tensor([0, 0], device=device, dtype=torch.int32)
+    actual = qsa_sm121_varlen_attention(
+        q,
+        k,
+        v,
+        cu_q,
+        cu_k,
+        max_seqlen_q=1,
+        max_seqlen_k=0,
+        softmax_scale=1.0 / (64**0.5),
+    )
+    expected = torch.zeros_like(q)
+    return {"actual": actual, "expected": expected, "name": "sm121-varlen-empty-selected-kv"}
+
+
 def _mqa_prefill_fixture(torch: Any, *, device: str) -> dict[str, Any]:
     from sglang.srt.layers.attention.qsa.mqa import (
         HAS_TILELANG,
@@ -269,6 +300,8 @@ def run(*, device: str = "cuda", seed: int = 20260830) -> dict[str, Any]:
             for fixture in (_gqa_fixture, _gqa_chunk_fixture):
                 item = fixture(torch, device=device, kv_format=kv_format)
                 checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.20, rtol=0.20))
+        item = _sm121_empty_kv_fixture(torch, device=device)
+        checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.0, rtol=0.0))
         # TileLang MQA currently has a BF16 executable path; its FP8 KV
         # support is not silently inferred from the GQA fixtures.
         for fixture in (_mqa_prefill_fixture, _mqa_decode_fixture):

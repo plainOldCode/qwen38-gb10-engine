@@ -4,6 +4,36 @@ This note separates the Qwen3.8/GB10 downstream containment patch from a
 possible generic SGLang change. The running service is an immutable SGLang
 image; the Q38 repository applies patch 005 during image construction.
 
+## Known upstream route and kernel boundary
+
+The public SGLang report for Qwen3.8-Flash-Next describes a deterministic
+token-ID-0 loop when thinking, tools, and the `qwen3_coder` parser meet on the
+SM121 path.  That report is useful provenance, but it is not by itself proof
+that every Q38 `!!!!!!` event has the same cause:
+<https://github.com/sgl-project/sglang/issues/36537>.
+
+Mia's recipe discussion distinguishes the unsafe SM121 TRT-LLM sparse-decode
+route from the packed Triton route selected by SGLang #36806/#36845; it also
+records that the TRT-LLM backport was intentionally not used on GB10/SM121:
+<https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Dual-DGX-Sparks/pull/6>.
+The Q38 vendor baseline therefore keeps the SM121 packed Triton route and
+does not silently rebase onto a different engine image.
+
+Mia's NVFP4-KV report separately identifies FP8 E4M3 KV as the safer
+production setting for thinking plus tools:
+<https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Dual-DGX-Sparks/issues/19>.
+Q38 already pins FP8 KV for production, so a later repeated-zero event under
+that setting must be investigated as a graph/state/metadata or numerical
+boundary regression rather than being labelled “the NVFP4 bug.”
+
+The current Q38 queue adds patch 007 to the SM121 packed varlen fallback.  It
+closes an empty selected-KV boundary (`running_sum == 0` or an empty range)
+before the result can become NaN and feed a token-ID-0 run.  This is a narrow
+kernel-level candidate derived from the current Mia recipe, not a claim that
+all scheduler or recurrent-state failures are fixed.  It is paired with a
+post-digest check and the QSA numerical fixture; an upstream proposal still
+needs the minimal kernel reproducer and the graph grow/shrink regression.
+
 ## Observed integration defect
 
 In the pinned SGLang source (`python/sglang/srt/model_executor/cuda_graph_buffer_registry.py`, input SHA-256
