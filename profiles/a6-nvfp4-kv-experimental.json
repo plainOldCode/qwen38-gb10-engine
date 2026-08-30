@@ -5,6 +5,7 @@
   "max_running_requests": 8,
   "mem_fraction_static": 0.80,
   "chunked_prefill_size": 1024,
+  "prefill_max_requests": 1,
   "decode_graph": true,
   "speculative": true,
   "radix_reuse": true,

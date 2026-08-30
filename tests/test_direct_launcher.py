@@ -68,6 +68,16 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertIn("Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH=1", worker)
         self.assertIn("Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH=0", worker)
 
+    def test_a7_command_keeps_target_graph_but_forces_draft_eager(self):
+        plan = build_direct_plan(
+            load_profile("a7-production-graph-safe"),
+            DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+        )
+        head = list(plan.head_command)
+        self.assertIn("Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH=1", head)
+        self.assertIn("Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH=0", head)
+        self.assertIn("--prefill-max-requests", head)
+
     def test_profile_policy_cannot_be_reenabled_by_shell(self):
         with patch.dict("os.environ", {"Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH": "0"}, clear=False):
             plan = build_direct_plan(
@@ -89,6 +99,20 @@ class DirectLauncherTests(unittest.TestCase):
         )
         self.assertEqual(environment["Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH"], "1")
         self.assertEqual(environment["Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH"], "0")
+
+    def test_reference_environment_exports_prefill_admission_bound(self):
+        environment = reference_environment(
+            load_profile("a5-production-fp8"), host="0.0.0.0", port=8888, dist_port=26400
+        )
+        self.assertEqual(environment["PREFILL_MAX_REQUESTS"], "1")
+
+    def test_production_command_serializes_long_prefill_admission(self):
+        plan = build_direct_plan(
+            load_profile("a5-production-fp8"),
+            DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+        )
+        self.assertIn("--prefill-max-requests", list(plan.head_command))
+        self.assertIn("prefill_max_requests", plan.profile)
 
     def test_direct_status_is_not_owned_without_state(self):
         # A live operator launch legitimately creates the repository state

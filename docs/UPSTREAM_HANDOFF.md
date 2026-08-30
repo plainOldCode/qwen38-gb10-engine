@@ -138,3 +138,23 @@ draft-eager switch isolates one short C6 path but does not fix the generic
 state/graph defect. A4 is still the downstream correctness fallback; the
 upstream regression must include long-context thinking/tools and C1→C2→C1
 compaction rather than relying on the bounded C6 arm alone.
+
+## Speculative mixed-prefill scheduler candidate (2026-08-30)
+
+The long-context isolation run adds a second upstream candidate. A1 (NEXTN
+eager, radix disabled, graphs off) stayed finite for a single 120K request but
+reproduced the sampler NaN and raw ID-0 loop when the cached and fresh long
+prefills overlapped. Restarting with only `--prefill-max-requests 1`
+serialized admission and made A1 pass 1/1; the same guard made A8 (target
+verify graph on, draft graph eager) pass 1/1. This points at shared
+scheduler/GDN/QSA state during mixed-prefill assembly, but does not prove a
+generic SGLang root cause by itself.
+
+The Q38 repository therefore owns the profile-level admission guard,
+fail-closed canary, quarantine, patch ordering, and evidence gates. SGLang
+should own the eventual generic fix: isolate request state across concurrent
+prefill assembly, carry an explicit state/graph epoch through NEXTN draft and
+target verify, and reject or eagerly rebuild a batch when an epoch or lineage
+does not match. A minimal upstream regression should run two long prefills
+concurrently through C1→C2→C1, compare against serialized eager output, and
+assert finite logits, valid raw token IDs, and no stale Mamba/QSA metadata.

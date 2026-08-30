@@ -75,3 +75,12 @@ NEXTN/draft-graph recurrence. It is a diagnostic arm (`release_candidate` is
 false), not a claim that the generic SGLang graph implementation is fixed.
 `a4-nextn-radix-eager` remains the correctness-first fallback until the
 upstream regression is resolved.
+
+The production containment profiles (A5/A6/A7/A8) also set
+`prefill_max_requests=1`, which the direct launcher emits as
+`--prefill-max-requests 1`. This is an admission bound for long speculative
+prefills, not a global concurrency limit: decode requests may still use the
+configured `max_running_requests` slots. A4 intentionally leaves the option
+unset so its historical single-stream/radix throughput remains comparable;
+the mixed-prefill overlap experiment and its evidence are documented in
+`docs/IMPLEMENTATION_STATUS.md`.

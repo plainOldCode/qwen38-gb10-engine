@@ -71,6 +71,7 @@ def reference_environment(profile: EngineProfile, *, host: str, port: int, dist_
         "Q38_STATE_SLOT_CAPACITY": str(profile.effective_state_slot_capacity),
         "MEM_FRACTION_STATIC": str(profile.mem_fraction_static),
         "CHUNKED_PREFILL_SIZE": str(profile.chunked_prefill_size),
+        "PREFILL_MAX_REQUESTS": "" if profile.prefill_max_requests is None else str(profile.prefill_max_requests),
         "ATTENTION_BACKEND": profile.attention_backend,
         "SAMPLING_BACKEND": profile.sampling_backend,
         "REASONING_PARSER": profile.reasoning_parser,

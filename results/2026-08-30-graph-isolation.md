@@ -74,3 +74,48 @@ The harness intentionally marked the artifact non-release because the host
 did not have the optional Transformers tokenizer (`token_count_exact=false`),
 and the measured values remain below the DeepSeek C6 reference. This confirms
 operational recovery only; it does not close M6 or M7.
+
+## Speculative mixed-prefill isolation
+
+A2 (target-only graph) passed the cold exact-tokenizer long-context BANG test.
+A1 (NEXTN eager, radix disabled) reproduced the fault only when the two long
+prefills overlapped: a sampler NaN preceded the ID-0 canary on the second
+request, while a single 120K request remained finite.  Adding only
+`--prefill-max-requests 1` serialized the prefill scheduler and made A1 pass
+1/1; the same guard made A8 (target graph on, draft graph eager, radix off)
+pass 1/1.  Artifacts are under
+`/tmp/q38-evidence-v3/graph-isolation-v2-a1-cold-bang1/`,
+`/tmp/q38-evidence-v3/graph-isolation-v2-a1-serial-cold-bang1/`, and
+`/tmp/q38-evidence-v3/graph-isolation-v2-a8-serial-cold-bang1/`.
+
+The result points to speculative mixed-prefill/state overlap as the next
+SGLang scheduler regression candidate.  It is a containment diagnostic until
+the production graph arm and the full lifecycle/soak matrix pass.
+
+The same serialization guard on A5 made the cold long-context BANG request
+pass, but a short C6 probe still returned five request errors and a target
+verify NaN.  Thus this guard addresses one recurrence condition; it is not a
+replacement for the C6 graph-state fix.  A7 is now stricter than the original
+cap: target graphs remain only through C5, the independent NEXTN draft graph
+is forced eager, and C6+ falls back to eager target execution.
+
+## Rebuilt image and A4 recovery smoke
+
+The scheduler-guard changes were built as
+`qwen38-gb10-engine:scheduler-guard-v1`
+(`sha256:6075d0bf606f8573e0a6a433dc9050e197422da912e8e7309d326ef68a1fd630`)
+and synchronized to the worker. The direct launcher verified paired image
+identity, NCCL 2.30.7 parity, the 2000 MHz cap, and MTU 9000 before starting
+the Q38 containers. A4 is serving with native 262144 context and both
+prefill/decode CUDA Graph paths disabled.
+
+The rebuilt A4 exact-tokenizer thinking/tools BANG smoke (120K cached + 33K
+fresh, cold flush) passed 1/1 with raw IDs, zero repeated-zero detections,
+and zero non-finite values. Artifact:
+`/tmp/q38-evidence-v3/graph-isolation-v3-a4-rebuild-cold-bang1/`.
+
+A head-only diagnostic C6 run (no worker SSH key in the container, therefore
+not a paired power result) had exact prompts, zero request errors, and zero
+non-finite values: aggregate 24.17/42.27/56.13 tok/s and head-rail
+1.747/2.365/3.172 tokens/J at concurrency 1/2/4. Artifact:
+`/tmp/q38-evidence-v3/graph-isolation-v3-a4-rebuild-c6/`.

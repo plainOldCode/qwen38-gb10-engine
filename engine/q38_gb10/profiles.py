@@ -60,6 +60,11 @@ class EngineProfile:
     radix_reuse: bool
     target_kv_cache: str
     draft_kv_cache: str
+    # Long speculative prefills can share mutable GDN/QSA state while the
+    # scheduler is still assembling the next request.  A value of ``None``
+    # preserves SGLang's default batching; a positive value is an explicit
+    # admission bound used by containment profiles.
+    prefill_max_requests: int | None = None
     state_slot_capacity: int | None = None
     speculative_num_steps: int = 3
     speculative_eagle_topk: int = 1
@@ -159,6 +164,13 @@ class EngineProfile:
             raise ProfileError("mem_fraction_static must be in [0.1, 0.99]")
         if isinstance(self.chunked_prefill_size, bool) or not isinstance(self.chunked_prefill_size, int) or self.chunked_prefill_size < 1:
             raise ProfileError("chunked_prefill_size must be positive")
+        if self.prefill_max_requests is not None and (
+            isinstance(self.prefill_max_requests, bool)
+            or not isinstance(self.prefill_max_requests, int)
+            or self.prefill_max_requests < 1
+            or self.prefill_max_requests > self.max_running_requests
+        ):
+            raise ProfileError("prefill_max_requests must be in [1, max_running_requests] when set")
         if not isinstance(self.cuda_graph_extend_to_max, bool):
             raise ProfileError("cuda_graph_extend_to_max must be a boolean")
         if isinstance(self.max_running_requests, bool) or not isinstance(self.max_running_requests, int) or self.max_running_requests < 1:
@@ -250,6 +262,7 @@ class EngineProfile:
             "state_slot_capacity": self.effective_state_slot_capacity,
             "mem_fraction_static": self.mem_fraction_static,
             "chunked_prefill_size": self.chunked_prefill_size,
+            "prefill_max_requests": self.prefill_max_requests,
             "decode_graph": self.decode_graph,
             "draft_decode_graph": self.effective_draft_decode_graph,
             "target_verify_graph": self.effective_target_verify_graph,
@@ -330,6 +343,8 @@ class EngineProfile:
             "--host", host,
             "--port", str(port),
         ]
+        if self.prefill_max_requests is not None:
+            args += ["--prefill-max-requests", str(self.prefill_max_requests)]
         if self.enable_metrics:
             args.append("--enable-metrics")
         if self.enable_cache_report:

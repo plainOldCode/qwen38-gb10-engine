@@ -739,3 +739,67 @@ is `/tmp/q38-evidence-v3/graph-isolation-v2-release-gate-audit/release-gate.json
 It correctly reports `passed=false`: lifecycle has skipped destructive cases,
 the soak ended after 1,899.44 seconds with four errors, and the performance
 checks do not exceed the DeepSeek references. No release claim is made.
+
+## 2026-08-30 speculative mixed-prefill isolation
+
+The A2 target-only graph arm passed the cold long-context BANG workload, while
+A1 (NEXTN eager, radix disabled) reproduced the failure when the two long
+prefills were allowed to overlap: the rank logs recorded a sampler NaN and the
+second request was stopped by the raw ID-0 canary.  A single 120K request on
+the same A1 service was finite and completed normally.  This distinguishes
+the incident from a target graph-only failure.
+
+As a scheduler experiment, restarting A1 with `--prefill-max-requests 1`
+serialized those prefills; the exact-tokenizer cold BANG then passed 1/1 with
+raw IDs observable and no non-finite values.  Repeating the same serialized
+prefill policy on A8 (target verify graph on, draft decode graph off, radix
+disabled) also passed 1/1 under the 120K + 33K thinking/tools workload.  The
+paired artifacts are under
+`/tmp/q38-evidence-v3/graph-isolation-v2-a1-cold-bang1/`,
+`/tmp/q38-evidence-v3/graph-isolation-v2-a1-serial-cold-bang1/`, and
+`/tmp/q38-evidence-v3/graph-isolation-v2-a8-serial-cold-bang1/`.
+
+This is a strong scheduler/state-overlap signal, not yet a generic SGLang
+root-cause proof: the production graph arm and the full lifecycle/soak matrix
+still need to be tested with the serialization guard before any performance
+or release claim.
+
+The serialized A5 production probe (both target and draft graphs plus radix)
+passed the cold long-context BANG request, but a six-way short C6 throughput
+probe still produced five request errors and a target-verify NaN.  Therefore
+prefill serialization contains the long mixed-prefill recurrence but does not
+repair the independent C6 graph-bucket failure.  The A7 policy is therefore
+now stricter: it keeps target graphs only through C5, forces the independent
+NEXTN draft-decode graph eager, and uses eager target execution above C5.
+This follows the A8 long-context result and is the next production-safe
+comparison arm.
+
+## 2026-08-30 rebuilt image and A4 recovery smoke
+
+The scheduler-guard changes were built and verified as
+`qwen38-gb10-engine:scheduler-guard-v1` with immutable image ID
+`sha256:6075d0bf606f8573e0a6a433dc9050e197422da912e8e7309d326ef68a1fd630`.
+The paired worker received the same image and the direct launcher confirmed
+matching NCCL `libnccl.so.2.30.7` hashes before launch. The image contract
+reports the intentional 2000 MHz cap, native-262144 profile contract, and
+FP8 target KV.
+
+Only the approved Q38 containers were replaced. The running A4 fallback is
+healthy on both ranks, with `/health` and `/v1/models` returning 200, model
+`max_model_len=262144`, CX7 interfaces at MTU 9000, and startup logs showing
+runtime NCCL 2.30.7. Its prefill and decode CUDA-Graph timings are both zero
+by policy.
+
+Inside the rebuilt head image, the exact-tokenizer thinking/tools BANG smoke
+after `/flush_cache` passed 1/1 at 120,000 cached + 33,000 fresh tokens;
+raw IDs were observable, repeated-zero detections were 0, and non-finite
+numeric values were 0. The artifact is
+`/tmp/q38-evidence-v3/graph-isolation-v3-a4-rebuild-cold-bang1/`.
+
+A diagnostic head-only C6 probe (the container has no worker SSH key, so it
+does not claim paired power) also had zero errors/non-finite values with exact
+256-token prompts. It measured 24.17/42.27/56.13 aggregate tok/s at
+concurrency 1/2/4 and 1.747/2.365/3.172 head-rail tokens/J; the raw artifact
+is `/tmp/q38-evidence-v3/graph-isolation-v3-a4-rebuild-c6/`. These numbers
+are operational evidence only; the paired DeepSeek-relative M7 gate remains
+open.

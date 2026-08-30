@@ -32,12 +32,16 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("--speculative-accept-threshold-acc", args)
         self.assertIn("fp8_e4m3", args)
         self.assertTrue(profile.radix_reuse)
+        self.assertEqual(profile.prefill_max_requests, 1)
+        self.assertIn("--prefill-max-requests", args)
         self.assertEqual(profile.speculative_accept_threshold_single, 1.0)
         self.assertEqual(profile.effective_cuda_graph_buckets[-3:], (20, 24, 28))
 
     def test_graph_safe_production_falls_back_eager_above_c5(self):
         profile = load_profile("a7-production-graph-safe")
         self.assertTrue(profile.decode_graph)
+        self.assertFalse(profile.effective_draft_decode_graph)
+        self.assertTrue(profile.effective_target_verify_graph)
         self.assertFalse(profile.cuda_graph_extend_to_max)
         self.assertEqual(profile.effective_cuda_graph_buckets, (1, 2, 3, 4, 5))
         args = profile.sglang_args()
@@ -52,6 +56,7 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(profile.effective_cuda_graph_buckets, (1, 2, 3, 4, 5, 6, 7, 8))
         self.assertFalse(profile.radix_reuse)
         self.assertFalse(profile.metadata["release_candidate"])
+        self.assertEqual(profile.prefill_max_requests, 1)
 
     def test_profile_rejects_invalid_graph_and_speculation_dimensions(self):
         profile = load_profile("a5-production-fp8")
@@ -63,6 +68,10 @@ class ProfileTests(unittest.TestCase):
             replace(profile, draft_decode_graph=1).validate()
         with self.assertRaises(ProfileError):
             replace(profile, target_verify_graph=0).validate()
+        with self.assertRaises(ProfileError):
+            replace(profile, prefill_max_requests=0).validate()
+        with self.assertRaises(ProfileError):
+            replace(profile, prefill_max_requests=profile.max_running_requests + 1).validate()
 
     def test_profile_loader_rejects_implicitly_coerced_metadata(self):
         profile = load_profile("a5-production-fp8")
