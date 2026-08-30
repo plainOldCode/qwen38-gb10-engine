@@ -832,3 +832,34 @@ These runs close the current A4 numerical-parity and lifecycle evidence slice,
 but they do not close M6 or M7. The native-256K eight-hour soak has not yet
 returned a passing artifact, and the paired DeepSeek-relative performance run
 still has to exceed all C1/C4/C6 throughput and tokens/J thresholds.
+
+## 2026-08-30 scheduler-guard-v2 deployment and cross-callback canary smoke
+
+The callback-boundary canary fix was rebuilt as
+`qwen38-gb10-engine:scheduler-guard-v2` and synchronized to both Sparks. The
+head and worker image IDs are identical:
+`sha256:92754488e61602e93826125aebaa7e0fe2a700bcfa005670ccd9550da08410e3`.
+The direct launcher replaced only the approved Q38 containers; the legacy
+Qwen and DeepSeek containers remain stopped. The paired direct state records
+matching image IDs and NCCL SHA-256 values, with CX7 MTU-9000 and the
+intentional 2000 MHz cap preflights enabled.
+
+The running A4 fallback reports native `max_model_len=262144`, FP8 E4M3 KV,
+NEXTN 3/1/4, and both prefill/decode CUDA graphs disabled by policy. The
+process log reports runtime NCCL 2.30.7; inside the image
+`torch.cuda.nccl.version()` is `(2, 30, 7)` and `/proc/1/maps` resolves
+`/nccl/libnccl.so.2.30.7`. The service returned HTTP 200 on `/health` after
+startup and after the test.
+
+An exact-tokenizer one-cycle BANG-001 run with 120,000 cached prompt tokens,
+33,000 fresh-tail tokens, thinking and tools enabled, and 128 output tokens
+passed in 89.70 seconds. Prompt and response counts were exact, raw IDs were
+observable, repeated-zero detections were 0, and non-finite values were 0.
+The raw bundle is
+`/tmp/q38-evidence-v3/graph-isolation-v3-a4-v2-smoke/`.
+
+The same service exposed a mean speculative acceptance length of 2.969 and an
+acceptance rate of 0.656 for this smoke. These are diagnostic values only:
+the A4 eager fallback is not a throughput release profile, and M6's native
+256K soak plus M7's paired DeepSeek-relative C1/C4/C6 and tokens/J gates
+remain open.
