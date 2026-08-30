@@ -30,6 +30,12 @@ NCCL flight recorder (`TORCH_FR_BUFFER_SIZE=2000`, timeout dump and monitoring
 enabled) and persists the dump stem in the mounted Triton cache. Archive both
 `comm_lib_trace_rank_*` files before another dump or restart.
 
+For graph/state forensics, set `SGLANG_LOG_DECODE_GRAPH_KEY=1` before a direct
+launch. The launcher propagates the switch to both ranks; SGLang then records
+the target/draft worker, graph capture key, forward mode, and raw batch size at
+each replay. Keep it disabled for ordinary serving and feed the preserved logs
+to `scripts/graph_audit.py` together with the first NaN/canary timestamp.
+
 If the two nodes were built independently, Docker image IDs can differ even
 when the Q38 source payload is identical. The strict default still rejects
 that case. A controlled diagnostic may pass

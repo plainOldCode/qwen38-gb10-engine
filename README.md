@@ -29,6 +29,7 @@ python3 evals/stream_smoke.py
 python3 evals/tool_call_smoke.py
 python3 evals/soak.py
 python3 scripts/jit_audit.py
+python3 scripts/graph_audit.py /path/to/head.log /path/to/worker.log
 python3 evals/qsa_parity.py
 python3 evals/release_gate.py
 python3 scripts/clock_guard.py --worker-ssh gx10-02@192.168.100.11

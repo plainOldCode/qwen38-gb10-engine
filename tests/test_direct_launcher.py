@@ -205,6 +205,16 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertIn("Q38_ALLOW_CONTINUE_EMPTY_CACHE=0", head)
         self.assertIn("SGLANG_SANITIZE_NAN_LOGITS=1", head)
         self.assertIn("SGLANG_ENABLE_ASYNC_ASSERT=0", head)
+        self.assertIn("SGLANG_LOG_DECODE_GRAPH_KEY=0", head)
+
+    def test_graph_replay_logging_is_explicitly_propagated(self):
+        with patch.dict("os.environ", {"SGLANG_LOG_DECODE_GRAPH_KEY": "1"}, clear=False):
+            plan = build_direct_plan(
+                load_profile("a2-target-graph"),
+                DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+            )
+        self.assertIn("SGLANG_LOG_DECODE_GRAPH_KEY=1", list(plan.head_command))
+        self.assertIn("SGLANG_LOG_DECODE_GRAPH_KEY=1", list(plan.worker_command))
 
     def test_raw_canary_can_be_disabled_only_by_explicit_environment(self):
         with patch.dict(

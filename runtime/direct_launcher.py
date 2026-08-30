@@ -237,6 +237,14 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "SGLANG_ENABLE_ASYNC_ASSERT": os.environ.get(
             "SGLANG_ENABLE_ASYNC_ASSERT", "0"
         ),
+        # SGLang's bounded graph-replay log records the target/draft worker,
+        # capture key, forward mode, and raw batch size.  Keep it opt-in for
+        # ordinary serving, but propagate the same value to both ranks so a
+        # forensic run is reproducible and can be correlated with the first
+        # NaN/canary event by scripts/graph_audit.py.
+        "SGLANG_LOG_DECODE_GRAPH_KEY": os.environ.get(
+            "SGLANG_LOG_DECODE_GRAPH_KEY", "0"
+        ),
         # Forensic graph-isolation switches. They are off for normal serving;
         # a diagnostic run may enable one to separate target-verify and
         # draft-decode graph paths without changing a production profile.
