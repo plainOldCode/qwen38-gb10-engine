@@ -56,3 +56,15 @@ upstream PR should carry the minimal buffer-level test, the source-level
 explanation, and a reproduction against the affected SGLang revision; the
 Q38 image can keep patch 005 until the upstream change is released and the
 same A7/lifecycle matrix passes without the downstream patch.
+
+## Cache-lineage containment (Q38 downstream only)
+
+The raw-token canary also exposed a separate ownership boundary: setting a
+CPU-side `skip_radix_cache_insert` flag on a failed request did not, by itself,
+stop the pinned Mamba radix cache from inserting a finished or chunked request.
+Patch `006-q38-radix-quarantine` makes both release paths honor that marker and
+latches `Q38_RADIX_FORCE_MISS=1` in the scheduler process after a repeated-zero
+event. The matcher then returns the existing empty-match result until restart.
+This is intentionally conservative and Q38-specific; it is not proposed as a
+generic SGLang behavior without a separate request-lineage quarantine API and
+an upstream test covering concurrent cache matching and insertion.
