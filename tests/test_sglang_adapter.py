@@ -56,6 +56,57 @@ class SGLangAdapterTests(unittest.TestCase):
         self.assertFalse(result.corrupted)
         adapter.finish(second)
 
+    def test_speculative_state_hooks_stage_and_commit_incrementally(self):
+        adapter = Q38SGLangAdapter(state_capacity=1)
+        req = _FakeReq()
+        req.output_ids = array("q")
+        self.assertTrue(adapter.speculative_draft_stage([req], [[7, 8, 9]], step=3))
+        self.assertTrue(
+            adapter.speculative_target_verify(
+                [req],
+                [[7, 8, 9]],
+                [2],
+                drafted_tokens=3,
+            )
+        )
+        self.assertEqual(adapter.hook.snapshot()["state"]["occupancy"]["committed"], 1)
+        # A request remains the owner for the next NEXTN round; no reacquire is
+        # needed when SGLang keeps the same Req alive.
+        self.assertTrue(adapter.speculative_draft_stage([req], [[10, 11, 12]], step=4))
+        adapter.abort(req)
+
+    def test_speculative_state_hook_uses_bounded_list_metadata(self):
+        adapter = Q38SGLangAdapter(state_capacity=1)
+        req = _FakeReq()
+        self.assertTrue(adapter.speculative_draft_stage([req], [4, 5, 6], step=1))
+        self.assertTrue(
+            adapter.speculative_target_verify(
+                [req],
+                [4, 5, 6],
+                [1],
+                drafted_tokens=3,
+            )
+        )
+        adapter.finish(req)
+
+    def test_target_commit_accepts_provider_append_order(self):
+        adapter = Q38SGLangAdapter(state_capacity=1)
+        req = _FakeReq()
+        req.output_ids = array("q")
+        self.assertTrue(adapter.speculative_draft_stage([req], [[4, 5, 6]], step=1))
+        req.output_ids.extend([4, 5, 6])
+        self.assertTrue(
+            adapter.speculative_target_verify(
+                [req],
+                [4, 5, 6],
+                [3],
+                drafted_tokens=3,
+                output_already_appended=True,
+            )
+        )
+        self.assertEqual(adapter.hook.snapshot()["state"]["occupancy"]["committed"], 1)
+        adapter.finish(req)
+
     def test_disabled_guard_does_not_mutate_request(self):
         adapter = Q38SGLangAdapter(state_capacity=1, enabled=False)
         req = _FakeReq()

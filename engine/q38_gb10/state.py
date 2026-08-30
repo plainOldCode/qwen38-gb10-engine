@@ -9,6 +9,7 @@ runtime adapter can mirror these records into device metadata buffers.
 from __future__ import annotations
 
 import hashlib
+import struct
 import threading
 from dataclasses import dataclass, field
 from enum import Enum
@@ -26,21 +27,69 @@ class Lifecycle(str, Enum):
     INVALID = "invalid"
 
 
-def prefix_fingerprint(tokens: Iterable[int] | bytes | str) -> str:
-    """Return a stable, non-secret prefix identity for cache lineage."""
+_PREFIX_DOMAIN = b"q38-prefix-chain-v1\0"
 
+
+def _chain_digest(chunks: Iterable[bytes]) -> bytes:
+    """Hash a prefix as a composable token chain.
+
+    A normal SHA-256 digest cannot be extended without retaining the entire
+    message.  The scheduler receives only a handful of newly accepted tokens
+    at each NEXTN verify, so a chained digest lets it advance the lineage in
+    O(accepted_tokens) while retaining exact restore checks.  The domain is
+    versioned so a future change cannot silently mix old lineage records.
+    """
+
+    digest = hashlib.sha256(_PREFIX_DOMAIN).digest()
+    for chunk in chunks:
+        digest = hashlib.sha256(digest + chunk).digest()
+    return digest
+
+
+def _token_chunk(token: int) -> bytes:
+    if isinstance(token, bool) or not isinstance(token, int) or token < 0:
+        raise StateError("prefix token IDs must be non-negative integers")
+    try:
+        return struct.pack("<Q", token)
+    except struct.error as exc:
+        raise StateError("prefix token IDs must fit in an unsigned 64-bit value") from exc
+
+
+def _prefix_chunks(tokens: Iterable[int] | bytes | str) -> Iterable[bytes]:
     if isinstance(tokens, str):
-        payload = tokens.encode("utf-8")
-    elif isinstance(tokens, bytes):
-        payload = tokens
-    else:
-        normalized: list[str] = []
-        for token in tokens:
-            if isinstance(token, bool) or not isinstance(token, int) or token < 0:
-                raise StateError("prefix token IDs must be non-negative integers")
-            normalized.append(str(token))
-        payload = ",".join(normalized).encode("ascii")
-    return hashlib.sha256(payload).hexdigest()
+        yield b"s" + tokens.encode("utf-8")
+        return
+    if isinstance(tokens, bytes):
+        # SGLang's ``origin_input_ids`` is an array('q').tobytes(), so a
+        # multiple of eight bytes is the exact fixed-width token encoding used
+        # by the iterable[int] path.  Keep arbitrary byte identities valid for
+        # tests and non-token callers without pretending they are extendable.
+        if len(tokens) % 8 == 0:
+            for offset in range(0, len(tokens), 8):
+                yield tokens[offset : offset + 8]
+        else:
+            yield b"b" + tokens
+        return
+    for token in tokens:
+        yield _token_chunk(token)
+
+
+def prefix_fingerprint(tokens: Iterable[int] | bytes | str) -> str:
+    """Return a stable, non-secret, incrementally extendable prefix identity."""
+
+    return _chain_digest(_prefix_chunks(tokens)).hex()
+
+
+def extend_prefix_fingerprint(fingerprint: str, tokens: Iterable[int]) -> str:
+    """Advance a token-chain fingerprint without copying the full prefix."""
+
+    value = str(fingerprint)
+    if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
+        raise StateError("prefix fingerprint must be a lowercase SHA-256 hex digest")
+    digest = bytes.fromhex(value)
+    for token in tokens:
+        digest = hashlib.sha256(digest + _token_chunk(token)).digest()
+    return digest.hex()
 
 
 @dataclass(frozen=True)
@@ -59,6 +108,10 @@ class RequestState:
     draft_lineage: str | None = None
     speculative_step: int = 0
     proposed_tokens: tuple[int, ...] = ()
+    # Overlap scheduling can launch the next draft before the previous result
+    # processor publishes its target commit.  Keep those bounded proposals in
+    # FIFO order so commits remain paired with the result that produced them.
+    pending_drafts: tuple[tuple[int, tuple[int, ...]], ...] = ()
     verified_length: int = 0
     commit_epoch: int = 0
     lifecycle: Lifecycle = Lifecycle.ACTIVE
@@ -220,8 +273,6 @@ class RequestStateCoordinator:
     def stage_draft(self, handle: StateHandle, proposed_tokens: Iterable[int], *, step: int) -> RequestState:
         with self._lock:
             state = self._state(handle)
-            if state.lifecycle != Lifecycle.ACTIVE:
-                raise StateError(f"draft stage requires active state, got {state.lifecycle.value}")
             tokens_list = []
             for token in proposed_tokens:
                 if isinstance(token, bool) or not isinstance(token, int) or token < 0:
@@ -232,7 +283,30 @@ class RequestStateCoordinator:
                 raise StateError("draft proposal must contain at least one token")
             if isinstance(step, bool) or not isinstance(step, int) or step < 1:
                 raise StateError("speculative step must be positive")
+            # A committed target prefix remains the active owner for the next
+            # speculative round.  SGLang does not release/reacquire a Req
+            # between NEXTN iterations, so allowing this transition avoids
+            # confusing a valid continuation with a stale state slot.
+            if state.lifecycle == Lifecycle.STAGED:
+                # Overlap scheduling can expose the same verify boundary more
+                # than once before the result processor publishes its target
+                # commit.  Treat an exact replay as idempotent; never replace
+                # a pending proposal with a different one.  Queueing the
+                # different proposal preserves FIFO ownership when the next
+                # forward is already in flight.
+                if (
+                    tokens == state.proposed_tokens and step == state.speculative_step
+                ):
+                    return self.snapshot(handle)
+                if len(state.pending_drafts) >= 8:
+                    raise StateError("too many pending speculative proposals")
+                state.pending_drafts = state.pending_drafts + ((step, tokens),)
+                state.state_epoch += 1
+                return self.snapshot(handle)
+            if state.lifecycle not in {Lifecycle.ACTIVE, Lifecycle.COMMITTED}:
+                raise StateError(f"draft stage requires active or committed state, got {state.lifecycle.value}")
             state.proposed_tokens = tokens
+            state.pending_drafts = ()
             state.speculative_step = step
             state.verified_length = 0
             state.state_epoch += 1
@@ -265,10 +339,17 @@ class RequestStateCoordinator:
                 raise StateError(f"draft rejection requires staged state, got {state.lifecycle.value}")
             if state.verified_length != 0:
                 raise StateError("draft rejection is only valid when no proposed token was accepted")
-            state.proposed_tokens = ()
-            state.speculative_step = 0
+            if state.pending_drafts:
+                next_step, next_tokens = state.pending_drafts[0]
+                state.pending_drafts = state.pending_drafts[1:]
+                state.proposed_tokens = next_tokens
+                state.speculative_step = next_step
+                state.lifecycle = Lifecycle.STAGED
+            else:
+                state.proposed_tokens = ()
+                state.speculative_step = 0
+                state.lifecycle = Lifecycle.ACTIVE
             state.state_epoch += 1
-            state.lifecycle = Lifecycle.ACTIVE
             self._metrics["draft_rejections"] += 1
             return self.snapshot(handle)
 
@@ -278,6 +359,7 @@ class RequestStateCoordinator:
         *,
         prefix_length: int | None = None,
         prefix: Iterable[int] | bytes | str | None = None,
+        prefix_extension: Iterable[int] | None = None,
         new_prefix_fingerprint: str | None = None,
     ) -> RequestState:
         """Atomically publish only the target-verified prefix."""
@@ -288,15 +370,30 @@ class RequestStateCoordinator:
                 raise StateError(f"commit requires staged state, got {state.lifecycle.value}")
             if state.verified_length < 1:
                 raise StateError("zero-length or unverified draft cannot be committed")
-            if prefix is None and new_prefix_fingerprint is None:
+            supplied = sum(value is not None for value in (prefix, prefix_extension, new_prefix_fingerprint))
+            if supplied != 1:
                 raise StateError("commit requires the resulting prefix for exact lineage identity")
             if prefix is not None:
                 next_fingerprint = prefix_fingerprint(prefix)
+            elif prefix_extension is not None:
+                extension = tuple(prefix_extension)
+                if len(extension) < state.verified_length:
+                    raise StateError(
+                        "prefix_extension must include the accepted token extension"
+                    )
+                next_fingerprint = extend_prefix_fingerprint(
+                    state.prefix_fingerprint, extension
+                )
             else:
                 next_fingerprint = str(new_prefix_fingerprint)
                 if len(next_fingerprint) != 64 or any(character not in "0123456789abcdef" for character in next_fingerprint):
                     raise StateError("new_prefix_fingerprint must be a lowercase SHA-256 hex digest")
-            expected_prefix_length = state.prefix_length + state.verified_length
+            extension_length = (
+                len(extension)
+                if prefix_extension is not None
+                else state.verified_length
+            )
+            expected_prefix_length = state.prefix_length + extension_length
             if prefix_length is not None and (isinstance(prefix_length, bool) or not isinstance(prefix_length, int) or prefix_length != expected_prefix_length):
                 raise StateError(
                     f"resulting prefix length {prefix_length} does not equal "
@@ -305,9 +402,19 @@ class RequestStateCoordinator:
             state.prefix_length = prefix_length if prefix_length is not None else expected_prefix_length
             state.prefix_fingerprint = next_fingerprint
             state.proposed_tokens = state.proposed_tokens[: state.verified_length]
+            if state.pending_drafts:
+                next_step, next_tokens = state.pending_drafts[0]
+                state.pending_drafts = state.pending_drafts[1:]
+                state.proposed_tokens = next_tokens
+                state.speculative_step = next_step
+                state.verified_length = 0
+                state.lifecycle = Lifecycle.STAGED
+            else:
+                state.pending_drafts = ()
+                state.speculative_step = 0
+                state.lifecycle = Lifecycle.COMMITTED
             state.commit_epoch += 1
             state.state_epoch += 1
-            state.lifecycle = Lifecycle.COMMITTED
             self._metrics["commits"] += 1
             return self.snapshot(handle)
 
@@ -343,6 +450,7 @@ class RequestStateCoordinator:
         with self._lock:
             state = self._state(handle)
             state.proposed_tokens = ()
+            state.pending_drafts = ()
             state.verified_length = 0
             state.state_epoch += 1
             state.lifecycle = Lifecycle.INVALID
@@ -355,6 +463,7 @@ class RequestStateCoordinator:
             state = self._state(handle)
             self._quarantined[state.prefix_fingerprint] = reason
             state.proposed_tokens = ()
+            state.pending_drafts = ()
             state.verified_length = 0
             state.state_epoch += 1
             state.lifecycle = Lifecycle.QUARANTINED
@@ -374,6 +483,10 @@ class RequestStateCoordinator:
                 draft_lineage=state.draft_lineage,
                 speculative_step=state.speculative_step,
                 proposed_tokens=tuple(state.proposed_tokens),
+                pending_drafts=tuple(
+                    (int(step), tuple(tokens))
+                    for step, tokens in state.pending_drafts
+                ),
                 verified_length=state.verified_length,
                 commit_epoch=state.commit_epoch,
                 lifecycle=state.lifecycle,

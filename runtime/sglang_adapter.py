@@ -105,6 +105,12 @@ class Q38SGLangAdapter:
         self._started: dict[str, bool] = {}
         self._lock = threading.RLock()
         self.capacity_warnings = 0
+        # The state callbacks are part of the downstream contract.  A
+        # diagnostic image may disable them explicitly when comparing raw
+        # provider behavior against an uninstrumented vendor process; the
+        # production default keeps ownership checks active.
+        self.state_hooks_enabled = _env_bool("Q38_STATE_HOOKS", True)
+        self.state_hook_errors = 0
         # SGLang's radix matcher reads this environment-backed kill switch on
         # every match.  Once a raw token canary fires, forcing future matches to
         # miss closes the gap between the CPU-side lineage quarantine and the
@@ -161,6 +167,178 @@ class Q38SGLangAdapter:
         with self._lock:
             self._started[rid] = started
         return started
+
+    @staticmethod
+    def _tensor_rows(values: Any, batch_size: int) -> list[tuple[int, ...]]:
+        """Detach a tiny speculative-token tensor without retaining GPU data.
+
+        NEXTN proposals/accepted paths are only a few IDs wide.  Copying this
+        metadata to CPU is intentional and bounded; the long prompt/prefix is
+        represented by the incremental lineage fingerprint instead of being
+        copied for every verify callback.
+        """
+
+        if batch_size < 0:
+            raise ValueError("batch_size must be non-negative")
+        if hasattr(values, "detach"):
+            detached = values.detach()
+            if hasattr(detached, "reshape"):
+                detached = detached.reshape(batch_size, -1)
+            if hasattr(detached, "to"):
+                detached = detached.to("cpu")
+            rows = detached.tolist()
+        else:
+            rows = values
+            if batch_size == 0:
+                return []
+            if not isinstance(rows, (list, tuple)):
+                rows = list(rows)
+            if rows and not isinstance(rows[0], (list, tuple)):
+                width = len(rows) // batch_size
+                if width * batch_size != len(rows):
+                    raise ValueError("speculative token buffer is not batch-shaped")
+                rows = [rows[offset : offset + width] for offset in range(0, len(rows), width)]
+        if len(rows) != batch_size:
+            raise ValueError("speculative token buffer batch size mismatch")
+        normalized: list[tuple[int, ...]] = []
+        for row in rows:
+            normalized.append(tuple(int(token) for token in row))
+        return normalized
+
+    @staticmethod
+    def _req_finished(req: Any) -> bool:
+        finished = getattr(req, "finished", None)
+        return bool(finished()) if callable(finished) else bool(getattr(req, "finished_reason", None))
+
+    def _state_hook_failure(self, req: Any, exc: BaseException, *, phase: str) -> None:
+        """Fail closed when an ownership callback rejects provider metadata."""
+
+        with self._lock:
+            self.state_hook_errors += 1
+        try:
+            self.hook.runtime.metrics.inc("state_hook_errors")
+        except Exception:
+            logger.debug("unable to update Q38 state-hook error metric", exc_info=True)
+        rid = _request_id(req)
+        message = f"Q38 state hook rejected {phase} metadata: {exc}"
+        setter = getattr(req, "set_finish_with_abort", None)
+        if callable(setter):
+            setter(message)
+            try:
+                setattr(req, "skip_radix_cache_insert", True)
+            except (AttributeError, TypeError):
+                logger.warning("unable to mark state-hook failure rid=%s as non-cacheable", rid)
+        logger.error("%s rid=%s", message, rid)
+
+    def speculative_draft_stage(
+        self,
+        reqs: Iterable[Any],
+        proposed_tokens: Any,
+        *,
+        step: int,
+    ) -> bool:
+        """Record the per-request NEXTN proposal before target verification."""
+
+        if not self.enabled or not self.state_hooks_enabled:
+            return True
+        requests = tuple(reqs)
+        if not requests:
+            return True
+        try:
+            rows = self._tensor_rows(proposed_tokens, len(requests))
+            if any(not row for row in rows):
+                raise ValueError("draft proposal must contain at least one token per request")
+        except (TypeError, ValueError, RuntimeError) as exc:
+            for req in requests:
+                self._state_hook_failure(req, exc, phase="draft-stage")
+            return False
+        ok = True
+        for req, row in zip(requests, rows):
+            if self._req_finished(req):
+                continue
+            rid = _request_id(req)
+            metadata = {"phase": "draft", "live_batch_size": len(requests)}
+            try:
+                if self._ensure_started(req, rid, metadata):
+                    self.hook.draft_stage(rid, row, step=step)
+            except (StateError, ValueError, TypeError, RuntimeError) as exc:
+                self._state_hook_failure(req, exc, phase="draft-stage")
+                ok = False
+        return ok
+
+    def speculative_target_verify(
+        self,
+        reqs: Iterable[Any],
+        accepted_tokens: Any,
+        accepted_lengths: Any,
+        *,
+        drafted_tokens: int,
+        output_already_appended: bool = False,
+    ) -> bool:
+        """Commit only the target-verified token extension for each request."""
+
+        if not self.enabled or not self.state_hooks_enabled:
+            return True
+        requests = tuple(reqs)
+        if not requests:
+            return True
+        try:
+            token_rows = self._tensor_rows(accepted_tokens, len(requests))
+            lengths = self._tensor_rows(accepted_lengths, len(requests))
+            accepted = tuple(int(row[0]) for row in lengths)
+        except (TypeError, ValueError, RuntimeError, IndexError) as exc:
+            for req in requests:
+                self._state_hook_failure(req, exc, phase="target-verify")
+            return False
+        ok = True
+        for req, row, accepted_length in zip(requests, token_rows, accepted):
+            if self._req_finished(req):
+                continue
+            rid = _request_id(req)
+            try:
+                if not self._ensure_started(req, rid, {"phase": "verify", "live_batch_size": len(requests)}):
+                    continue
+                if accepted_length < 0 or accepted_length > len(row):
+                    raise StateError("accepted length is outside the provider verify row")
+                output_ids = getattr(req, "output_ids", ())
+                origin_ids = getattr(req, "origin_input_ids", ())
+                state = self.hook.runtime.state.snapshot(
+                    self.hook.runtime.handle_for(rid)
+                )
+                current_length = len(origin_ids) + len(output_ids)
+                if state.prefix_length < len(origin_ids) or state.prefix_length > current_length:
+                    raise StateError(
+                        "request output length is outside the owned prefix lineage"
+                    )
+                # A first prefill token may already be present in SGLang's
+                # output_ids while the Q38 state still owns the prompt-only
+                # prefix. Carry those committed IDs forward, then append the
+                # newly target-verified path in one exact chain update.
+                carried = tuple(
+                    int(token)
+                    for token in output_ids[state.prefix_length - len(origin_ids) :]
+                )
+                if output_already_appended:
+                    # The result processor invokes this callback after the
+                    # accepted run has been appended to Req.output_ids.  The
+                    # carried slice therefore already includes the current
+                    # verified tokens and must not be appended twice.
+                    extension = carried
+                    resulting_length = current_length
+                else:
+                    extension = carried + row[:accepted_length]
+                    resulting_length = current_length + accepted_length
+                self.hook.target_verify(
+                    rid,
+                    accepted_length=accepted_length,
+                    prefix_extension=extension,
+                    resulting_prefix_length=resulting_length,
+                    drafted_tokens=drafted_tokens,
+                )
+            except (StateError, ValueError, TypeError, RuntimeError) as exc:
+                self._state_hook_failure(req, exc, phase="target-verify")
+                ok = False
+        return ok
 
     def observe(
         self,
@@ -310,6 +488,27 @@ def finish_request(req: Any) -> None:
 
 def abort_request(req: Any, *, reason: str = "abort") -> None:
     get_adapter().abort(req, reason=reason)
+
+
+def speculative_draft_stage(reqs: Iterable[Any], proposed_tokens: Any, *, step: int) -> bool:
+    return get_adapter().speculative_draft_stage(reqs, proposed_tokens, step=step)
+
+
+def speculative_target_verify(
+    reqs: Iterable[Any],
+    accepted_tokens: Any,
+    accepted_lengths: Any,
+    *,
+    drafted_tokens: int,
+    output_already_appended: bool = False,
+) -> bool:
+    return get_adapter().speculative_target_verify(
+        reqs,
+        accepted_tokens,
+        accepted_lengths,
+        drafted_tokens=drafted_tokens,
+        output_already_appended=output_already_appended,
+    )
 
 
 def reset_for_tests() -> None:

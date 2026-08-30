@@ -61,10 +61,12 @@ as a compatibility diagnostic). `SGLANG_SANITIZE_NAN_LOGITS=1` is passed as a
 second provider-side non-finite backstop when supported by the pinned tree;
 the QSA-specific empty-KV finite guard remains patch 007. Operator abort and
 pause/retract paths also
-drain the owned slot before SGLang reuses the request. The remaining state,
-NEXTN draft/verify, graph-metadata, compacted-row, cache/timing, and GPU telemetry
-callbacks remain explicit adapter APIs for the next scheduler integration step;
-no import-time monkey-patching is used. Run `evals/qsa_parity.py --execute`
+drain the owned slot before SGLang reuses the request. The NEXTN draft boundary
+and post-append target-commit boundary are now wired by patches 010 and 011;
+they stage/commit only bounded token metadata and extend the owned prefix
+lineage without copying the full context. Graph-metadata, compacted-row,
+cache/timing, and GPU telemetry callbacks remain explicit adapter APIs; no
+import-time monkey-patching is used. Run `evals/qsa_parity.py --execute`
 inside an isolated runtime image (with the server stopped) before promoting an
 optimized QSA path.
 

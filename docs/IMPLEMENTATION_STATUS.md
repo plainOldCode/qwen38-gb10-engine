@@ -863,3 +863,46 @@ acceptance rate of 0.656 for this smoke. These are diagnostic values only:
 the A4 eager fallback is not a throughput release profile, and M6's native
 256K soak plus M7's paired DeepSeek-relative C1/C4/C6 and tokens/J gates
 remain open.
+
+## 2026-08-30 speculative state ownership integration
+
+The downstream adapter now reaches the real NEXTN boundaries in the pinned
+SGLang tree. Patch 010 stages the provider's bounded draft-token rows before
+target verification. Patch 011 commits the target-verified extension only
+after the raw-token guard and `Req.output_ids` append, avoiding the earlier
+pre-append prefix-length race. Prefix lineage uses a versioned composable
+SHA-256 chain, so each verify callback extends only the newly accepted token
+window instead of copying the native context. A committed request may stage
+the next speculative round without releasing and reacquiring its stable slot.
+
+The integration is covered by the local state/adapter/patch tests (163 tests,
+5 skips). The `scheduler-guard-v5` image is the next deployment candidate;
+native startup and one-cycle BANG smoke still need to pass before this slice
+can be called live. The callbacks are downstream containment and evidence
+hooks; the generic graph/state ownership fix remains an upstream SGLang change
+candidate. M6's native-256K eight-hour soak and M7's paired DeepSeek-relative
+C1/C4/C6 throughput and tokens/J gates remain open.
+
+## 2026-08-30 scheduler-guard-v7 live overlap validation
+
+The FIFO pending-draft state change was rebuilt as
+`qwen38-gb10-engine:scheduler-guard-v7` with immutable image ID
+`sha256:ba4dfd1e22468643f05554525c78cc03c08d33ea229d6308017493ed85616049`.
+The identical image digest is running on head and worker. Both `/health` and
+`/v1/models` return HTTP 200; the served model advertises
+`max_model_len=262144`. Startup completed with runtime NCCL 2.30.7, the
+intentional 2000 MHz clock cap, FP8 E4M3 KV, and the A4 NEXTN 3/1/4 profile.
+No state-hook rejection, raw-token containment event, initialization failure,
+traceback, or generic error appeared during startup or the smoke request.
+
+An exact-tokenizer BANG-001 one-cycle run with thinking and tools enabled,
+120,000 cached prompt tokens, 33,000 fresh-tail target (153,015 exact fresh
+tokens), and 128 requested output tokens passed in 100.22 seconds. Raw token
+IDs were observable, prompt/response counts were exact, repeated-zero
+detections were 0, and non-finite numeric values were 0. The completion was
+56 tokens in 2.17 seconds; the container artifact is
+`/root/.triton/q38-v7-bang/bang-001-summary.json`.
+
+This closes the native startup and one-cycle overlap validation for the
+downstream containment slice. M6's native-256K eight-hour soak and M7's paired
+DeepSeek-relative C1/C4/C6 throughput and tokens/J gates remain open.

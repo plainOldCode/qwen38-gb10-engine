@@ -3,7 +3,12 @@ from __future__ import annotations
 import unittest
 
 from engine.q38_gb10.errors import StateError
-from engine.q38_gb10.state import Lifecycle, RequestStateCoordinator, prefix_fingerprint
+from engine.q38_gb10.state import (
+    Lifecycle,
+    RequestStateCoordinator,
+    extend_prefix_fingerprint,
+    prefix_fingerprint,
+)
 
 
 class StateTests(unittest.TestCase):
@@ -17,6 +22,57 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state.proposed_tokens, (10, 11))
         self.assertEqual(state.prefix_length, 12)
         self.assertEqual(coordinator.metrics()["commits"], 1)
+
+    def test_committed_target_can_stage_the_next_speculative_round(self):
+        coordinator = RequestStateCoordinator(1)
+        handle = coordinator.acquire("r1", prefix=[1], prefix_length=1)
+        coordinator.stage_draft(handle, [2], step=1)
+        coordinator.verify_target(handle, accepted_length=1)
+        coordinator.commit(handle, prefix=[1, 2], prefix_length=2)
+        state = coordinator.stage_draft(handle, [3], step=2)
+        self.assertEqual(state.lifecycle, Lifecycle.STAGED)
+        self.assertEqual(state.speculative_step, 2)
+
+    def test_duplicate_pending_draft_stage_is_idempotent(self):
+        coordinator = RequestStateCoordinator(1)
+        handle = coordinator.acquire("r1", prefix=[1], prefix_length=1)
+        first = coordinator.stage_draft(handle, [2, 3], step=1)
+        replay = coordinator.stage_draft(handle, [2, 3], step=1)
+        self.assertEqual(replay, first)
+        queued = coordinator.stage_draft(handle, [4, 5], step=1)
+        self.assertEqual(queued.pending_drafts, ((1, (4, 5)),))
+
+    def test_overlap_draft_queue_pairs_commits_in_fifo_order(self):
+        coordinator = RequestStateCoordinator(1)
+        handle = coordinator.acquire("r1", prefix=[1], prefix_length=1)
+        coordinator.stage_draft(handle, [2, 3], step=1)
+        coordinator.stage_draft(handle, [4, 5], step=1)
+        coordinator.verify_target(handle, accepted_length=1)
+        state = coordinator.commit(handle, prefix_extension=[2], prefix_length=2)
+        self.assertEqual(state.lifecycle, Lifecycle.STAGED)
+        self.assertEqual(state.proposed_tokens, (4, 5))
+        coordinator.verify_target(handle, accepted_length=2)
+        state = coordinator.commit(handle, prefix_extension=[4, 5], prefix_length=4)
+        self.assertEqual(state.lifecycle, Lifecycle.COMMITTED)
+        self.assertEqual(state.prefix_length, 4)
+
+    def test_prefix_fingerprint_can_be_extended_without_rehashing_the_prefix(self):
+        base = prefix_fingerprint([1, 2, 3])
+        extended = prefix_fingerprint([1, 2, 3, 4, 5])
+        self.assertEqual(extend_prefix_fingerprint(base, [4, 5]), extended)
+
+    def test_commit_can_carry_uncommitted_prefill_ids_before_verified_suffix(self):
+        coordinator = RequestStateCoordinator(1)
+        handle = coordinator.acquire("r1", prefix=[1], prefix_length=1)
+        coordinator.stage_draft(handle, [4, 5], step=1)
+        coordinator.verify_target(handle, accepted_length=1)
+        state = coordinator.commit(
+            handle,
+            prefix_extension=[2, 3, 4],
+            prefix_length=4,
+        )
+        self.assertEqual(state.prefix_length, 4)
+        self.assertEqual(state.proposed_tokens, (4,))
 
     def test_committed_lineage_can_be_restored_into_a_new_slot(self):
         coordinator = RequestStateCoordinator(1)

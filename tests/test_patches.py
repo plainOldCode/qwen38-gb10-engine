@@ -11,6 +11,8 @@ from engine.q38_gb10.errors import PatchError
 from patches.apply_runtime import (
     DRAFT_WORKER_REPLACEMENTS,
     EAGLE_UTILS_REPLACEMENTS,
+    EAGLE_COMMON_REPLACEMENTS,
+    SPECULATIVE_TARGET_COMMIT_REPLACEMENTS,
     GRAPH_BUFFER_REPLACEMENTS,
     MAMBA_RADIX_REPLACEMENTS,
     QSA_VARLEN_REPLACEMENTS,
@@ -167,6 +169,35 @@ class PatchTests(unittest.TestCase):
             eagle_updated = eagle_updated.replace(before, after, 1)
         self.assertIn("q38-engine:forensic-target-verify-graph-toggle", eagle_updated)
         self.assertIn("Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH", eagle_updated)
+
+    def test_speculative_state_hook_replacements_are_explicit(self):
+        original = "".join(before for before, _ in EAGLE_COMMON_REPLACEMENTS)
+        updated = original
+        for before, after in EAGLE_COMMON_REPLACEMENTS:
+            self.assertEqual(updated.count(before), 1)
+            updated = updated.replace(before, after, 1)
+        self.assertIn("q38-engine:speculative-state-hooks", updated)
+        self.assertIn("q38-engine:speculative-draft-stage", updated)
+        # The target callback is deliberately injected in the result
+        # processor, after SGLang appends the accepted run.  Keeping this
+        # assertion separate makes the ordering contract explicit.
+        target_original = "".join(
+            before for before, _ in SPECULATIVE_TARGET_COMMIT_REPLACEMENTS
+        )
+        target_updated = target_original
+        for before, after in SPECULATIVE_TARGET_COMMIT_REPLACEMENTS:
+            target_updated = target_updated.replace(before, after, 1)
+        self.assertIn("q38-engine:speculative-target-commit", target_updated)
+        self.assertIn("q38_speculative_target_verify", target_updated)
+
+    def test_target_commit_replacements_run_after_raw_token_append(self):
+        original = "".join(before for before, _ in SPECULATIVE_TARGET_COMMIT_REPLACEMENTS)
+        updated = original
+        for before, after in SPECULATIVE_TARGET_COMMIT_REPLACEMENTS:
+            self.assertEqual(updated.count(before), 1)
+            updated = updated.replace(before, after, 1)
+        self.assertIn("q38-engine:speculative-target-commit", updated)
+        self.assertIn("output_already_appended=True", updated)
 
 
 if __name__ == "__main__":

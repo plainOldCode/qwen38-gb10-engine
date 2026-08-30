@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 if __package__ in {None, ""}:
@@ -29,6 +30,12 @@ MAMBA_RADIX_TARGET = "python/sglang/srt/mem_cache/mamba_radix_cache.py"
 QSA_VARLEN_TARGET = "python/sglang/srt/layers/attention/qsa/sm121_varlen.py"
 DRAFT_WORKER_TARGET = "python/sglang/srt/speculative/eagle_worker_v2.py"
 EAGLE_UTILS_TARGET = "python/sglang/srt/speculative/eagle_utils.py"
+EAGLE_COMMON_TARGET = "python/sglang/srt/speculative/eagle_worker_common.py"
+
+# Patch 011 layers a post-append target commit on the same source file as
+# patch 003.  The manifest records the final (003+011) digest; this is the
+# intermediate digest produced while applying 003 on a pristine vendor tree.
+RAW_TOKEN_INTERMEDIATE_POST = "93b52968e58d377a6ed893b0e300fcd5eb6a6cbbc19b3c4bb13b1cc387f72fae"
 
 
 REPLACEMENTS: tuple[tuple[str, str], ...] = (
@@ -408,6 +415,73 @@ EAGLE_UTILS_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+EAGLE_COMMON_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        "from sglang.srt.managers.utils import GenerationBatchResult\n",
+        "from sglang.srt.managers.utils import GenerationBatchResult\n"
+        "# q38-engine:speculative-state-hooks\n"
+        "from runtime.sglang_adapter import (\n"
+        "    speculative_draft_stage as q38_speculative_draft_stage,\n"
+        ")\n",
+    ),
+    (
+        "    # Batch 1: Target verify\n"
+        "    # Prepare for target verify in a separate stream\n"
+        "    with plan_stream_ctx:\n",
+        "    # Batch 1: Target verify\n"
+        "    # q38-engine:speculative-draft-stage\n"
+        "    # Stage the exact provider proposal before target verification.  The\n"
+        "    # adapter copies only this small token window to CPU; long prefixes remain\n"
+        "    # represented by an incremental lineage digest.\n"
+        "    if not batch.forward_mode.is_idle():\n"
+        "        q38_speculative_draft_stage(\n"
+        "            batch.reqs,\n"
+        "            verify_input.draft_token,\n"
+        "            step=verify_input.spec_steps,\n"
+        "        )\n"
+        "\n"
+        "    # Prepare for target verify in a separate stream\n"
+        "    with plan_stream_ctx:\n",
+    ),
+)
+
+
+SPECULATIVE_TARGET_COMMIT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        "from runtime.sglang_adapter import (\n"
+        "    abort_request as q38_abort_request,\n"
+        "    finish_request as q38_finish_request,\n"
+        "    guard_generated_tokens as q38_guard_generated_tokens,\n"
+        ")\n",
+        "from runtime.sglang_adapter import (\n"
+        "    abort_request as q38_abort_request,\n"
+        "    finish_request as q38_finish_request,\n"
+        "    guard_generated_tokens as q38_guard_generated_tokens,\n"
+        "    speculative_target_verify as q38_speculative_target_verify,\n"
+        ")\n",
+    ),
+    (
+        "            req.output_ids.extend(next_token_id)\n"
+        "            new_accept_len = len(next_token_id)\n",
+        "            req.output_ids.extend(next_token_id)\n"
+        "            new_accept_len = len(next_token_id)\n"
+        "            # q38-engine:speculative-target-commit\n"
+        "            # Commit after the raw-token guard and Req append so the\n"
+        "            # lineage reflects exactly what the parser will consume.\n"
+        "            if is_spec:\n"
+        "                q38_speculative_target_verify(\n"
+        "                    [req],\n"
+        "                    next_token_id,\n"
+        "                    [new_accept_len],\n"
+        "                    drafted_tokens=int(\n"
+        "                        result.speculative_num_draft_tokens or new_accept_len\n"
+        "                    ),\n"
+        "                    output_already_appended=True,\n"
+        "                )\n",
+    ),
+)
+
+
 def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
     specs = {spec.patch_id: spec for spec in load_specs(manifest)}
     patch_plan = (
@@ -418,6 +492,8 @@ def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
         ("007-q38-qsa-empty-kv-finite", QSA_VARLEN_TARGET, QSA_VARLEN_REPLACEMENTS),
         ("008-q38-draft-decode-graph-toggle", DRAFT_WORKER_TARGET, DRAFT_WORKER_REPLACEMENTS),
         ("009-q38-target-verify-graph-toggle", EAGLE_UTILS_TARGET, EAGLE_UTILS_REPLACEMENTS),
+        ("010-q38-speculative-state-hooks", EAGLE_COMMON_TARGET, EAGLE_COMMON_REPLACEMENTS),
+        ("011-q38-speculative-target-commit", TARGET, SPECULATIVE_TARGET_COMMIT_REPLACEMENTS),
     )
     results: list[dict[str, object]] = []
     for patch_id, target, replacements in patch_plan:
@@ -427,12 +503,22 @@ def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
             raise PatchError(f"runtime patch is missing from manifest: {patch_id}") from exc
         if spec.target != target:
             raise PatchError(f"runtime patch {patch_id} targets {spec.target}, expected {target}")
+        # 003 is intentionally layered by 011 in the same file.  Keep the
+        # manifest's postcondition at the final queue state, but use the
+        # immutable intermediate digest for the first transaction on a clean
+        # vendor tree.  A fully patched tree is still idempotent because the
+        # final manifest digest is accepted on the second invocation.
+        if patch_id == "003-q38-raw-token-boundary":
+            target_path = source_root / target
+            current_hash = None
+            if target_path.is_file():
+                from patches.queue import sha256_file
+
+                current_hash = sha256_file(target_path)
+            if current_hash != spec.post_sha256:
+                spec = replace(spec, post_sha256=RAW_TOKEN_INTERMEDIATE_POST)
         results.append(
-            apply_text_replacements(
-                spec,
-                source_root,
-                replacements=replacements,
-            )
+            apply_text_replacements(spec, source_root, replacements=replacements)
         )
     return results
 

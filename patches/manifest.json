@@ -52,7 +52,7 @@
       "kind": "replace",
       "target": "python/sglang/srt/managers/scheduler_components/batch_result_processor.py",
       "expected_sha256": "22bd0ccfb1acfa4374a977ac0f104cee55652e6c5449d7c272d6775718828f7c",
-      "post_sha256": "93b52968e58d377a6ed893b0e300fcd5eb6a6cbbc19b3c4bb13b1cc387f72fae",
+      "post_sha256": "36c5d07d0b6cfe51f160c5e1bb0af222490dff93914f14ab0a735312cf0f1edc",
       "anchors": [
         "get_global_experts_capturer",
         "req.output_ids.append(next_token_id)",
@@ -162,6 +162,39 @@
       "reason": "Provide an explicit, non-production forensic switch that leaves draft speculation active while forcing target verification through the eager metadata path.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
       "rollback": "Unset the forensic environment variable for normal serving; use the previous immutable image if the patch is not required."
+    },
+    {
+      "id": "010-q38-speculative-state-hooks",
+      "kind": "replace",
+      "target": "python/sglang/srt/speculative/eagle_worker_common.py",
+      "expected_sha256": "7d5bc17da41ad34230dfd76da34024496983eae5453f8b1c650a9f5f924e4934",
+      "post_sha256": "4b5f70bdca8d3384274faa6866959efb781571e1a9f3aab2336b0198ae526948",
+      "anchors": [
+        "GenerationBatchResult",
+        "def run_eagle_verify(",
+        "verify_input.draft_token",
+        "with plan_stream_ctx:"
+      ],
+      "marker": "q38-engine:speculative-state-hooks",
+      "reason": "Bind the downstream stable-slot state machine to the real NEXTN draft and target-verify boundaries while extending prefix lineage without copying the full context.",
+      "profiles": ["a1-nextn-eager", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
+      "rollback": "Use the previous immutable image; unset Q38_STATE_HOOKS only for an explicitly documented forensic comparison."
+    },
+    {
+      "id": "011-q38-speculative-target-commit",
+      "kind": "replace",
+      "target": "python/sglang/srt/managers/scheduler_components/batch_result_processor.py",
+      "expected_sha256": "93b52968e58d377a6ed893b0e300fcd5eb6a6cbbc19b3c4bb13b1cc387f72fae",
+      "post_sha256": "36c5d07d0b6cfe51f160c5e1bb0af222490dff93914f14ab0a735312cf0f1edc",
+      "anchors": [
+        "q38-engine:raw-token-decode",
+        "req.output_ids.extend(next_token_id)",
+        "new_accept_len = len(next_token_id)"
+      ],
+      "marker": "q38-engine:speculative-target-commit",
+      "reason": "Commit target-verified lineage only after the raw-token guard and request buffer append, avoiding pre-append length races while preserving exact accepted-token ownership.",
+      "profiles": ["a1-nextn-eager", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
+      "rollback": "Use the previous immutable image; unset Q38_STATE_HOOKS only for an explicitly documented forensic comparison."
     }
   ]
 }

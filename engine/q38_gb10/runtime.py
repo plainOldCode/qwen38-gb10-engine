@@ -91,7 +91,8 @@ class EngineRuntime:
         request_id: str,
         *,
         accepted_length: int,
-        prefix: Iterable[int] | bytes | str,
+        prefix: Iterable[int] | bytes | str | None = None,
+        prefix_extension: Iterable[int] | None = None,
         prefix_length: int | None = None,
     ) -> None:
         handle = self._handle(request_id)
@@ -102,7 +103,12 @@ class EngineRuntime:
             self.state.reject_draft(handle)
             self._update_slot_gauge()
             return
-        self.state.commit(handle, prefix=prefix, prefix_length=prefix_length)
+        self.state.commit(
+            handle,
+            prefix=prefix,
+            prefix_extension=prefix_extension,
+            prefix_length=prefix_length,
+        )
         self.metrics.inc("speculative_commits")
         self._update_slot_gauge()
 

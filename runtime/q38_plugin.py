@@ -129,7 +129,8 @@ class Q38RuntimeHook:
         request_id: str,
         *,
         accepted_length: int,
-        resulting_prefix: Iterable[int] | bytes | str,
+        resulting_prefix: Iterable[int] | bytes | str | None = None,
+        prefix_extension: Iterable[int] | None = None,
         resulting_prefix_length: int | None = None,
         drafted_tokens: int | None = None,
     ) -> Mapping[str, Any]:
@@ -151,6 +152,7 @@ class Q38RuntimeHook:
             request_id,
             accepted_length=accepted_length,
             prefix=resulting_prefix,
+            prefix_extension=prefix_extension,
             prefix_length=resulting_prefix_length,
         )
         return self._state_payload(request_id)
