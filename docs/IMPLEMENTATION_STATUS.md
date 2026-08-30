@@ -1164,5 +1164,35 @@ suite passes with 177 tests and five expected skips.
 An exact-tokenizer dry run inside the runtime image reports the corrected
 native-256K thinking/tools case at 259,980 rendered prompt tokens (completion
 reserve 128; fitted budget 260,992), with no over-length warning.  The updated
-workload code must still be rebuilt into the serving image before the A2 graph
-replay test is repeated.  M6 and M7 remain open.
+workload code was subsequently rebuilt into the v13 serving image and used by
+the A2 graph-replay diagnostic documented below.  M6 and M7 remain open.
+
+## 2026-08-31 scheduler-guard-v13 A2 rendered-prompt graph audit
+
+The corrected harness was rebuilt and synchronized as
+`qwen38-gb10-engine:scheduler-guard-v13`, immutable image ID
+`sha256:88536a31e938d0573a23125956299be3b19a957954a8fb6b785b588981ec1b42`.
+The A2 target-graph profile held native 262,144 context, FP8 E4M3 KV, target
+decode graphs, NEXTN/speculation off, radix reuse off, and the intentional
+2,000 MHz cap. Runtime logs report NCCL 2.30.7. Its exact rendered first
+prompt was 259,980 tokens (raw user content 259,657), within the 260,992
+fitted budget and the 262,016 native input budget; all manifest workloads
+passed `prompt_budget_ok`.
+
+The diagnostic used `--skip-hardware-preflight`, so no clock/MTU pass is
+claimed. It failed after 592.77 seconds in cycle 1 with two HTTP 400 request
+errors. The server-side canary observed repeated raw token ID 0 at decode
+position 0 for two request IDs and rejected them before append/detokenization.
+The paired logs contain 276 target decode-graph replays (138 per rank), with
+key-size transitions 1 → 4 → 2 → 1; all three logged decode batches had
+`cuda graph: True`. A sampler `next_token_logits` NaN was first logged at
+22:08:03 UTC during long prefill, before the 22:15:55 UTC key-size-4 canary.
+This ordering makes graph replay a strong correlated trigger in the combined
+isolation matrix, but is not proof of a specific kernel root cause.
+
+The reviewed summary and raw bundle are
+`results/2026-08-31-v13-a2-graph-audit.md` and
+`/tmp/q38-evidence-v6/a2-v13-graph-audit/`. The Q38 repository continues to
+own admission bounds, fail-closed canary/quarantine, profile containment, and
+evidence; the generic state/epoch, scheduler, graph replay, or QSA semantic
+fix belongs upstream in SGLang. M6 and M7 remain open.
