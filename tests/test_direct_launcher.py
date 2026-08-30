@@ -146,6 +146,7 @@ class DirectLauncherTests(unittest.TestCase):
         self.assertIn("Q38_ZERO_RUN_THRESHOLD=3", head)
         self.assertIn("Q38_FORCE_RADIX_MISS_ON_CANARY=1", head)
         self.assertIn("Q38_ALLOW_CONTINUE_EMPTY_CACHE=0", head)
+        self.assertIn("SGLANG_SANITIZE_NAN_LOGITS=1", head)
 
     def test_raw_canary_can_be_disabled_only_by_explicit_environment(self):
         with patch.dict(

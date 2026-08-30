@@ -224,6 +224,12 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "Q38_ALLOW_CONTINUE_EMPTY_CACHE": os.environ.get(
             "Q38_ALLOW_CONTINUE_EMPTY_CACHE", "0"
         ),
+        # Keep the provider-side non-finite logits guard enabled when the
+        # pinned SGLang tree exposes it. Patch 007 remains the QSA-specific
+        # finite boundary; this env is an additional fail-closed backstop.
+        "SGLANG_SANITIZE_NAN_LOGITS": os.environ.get(
+            "SGLANG_SANITIZE_NAN_LOGITS", "1"
+        ),
     }
 
 

@@ -57,7 +57,10 @@ affected request, and the Q38 Mamba radix patch honors that marker for both
 finished and chunked-unfinished cache paths. It also latches
 `Q38_RADIX_FORCE_MISS=1` in the scheduler process so future prefix matches
 fail closed until restart (the generic `SGLANG_RADIX_FORCE_MISS` name is kept
-as a compatibility diagnostic). Operator abort and pause/retract paths also
+as a compatibility diagnostic). `SGLANG_SANITIZE_NAN_LOGITS=1` is passed as a
+second provider-side non-finite backstop when supported by the pinned tree;
+the QSA-specific empty-KV finite guard remains patch 007. Operator abort and
+pause/retract paths also
 drain the owned slot before SGLang reuses the request. The remaining state,
 NEXTN draft/verify, graph-metadata, compacted-row, cache/timing, and GPU telemetry
 callbacks remain explicit adapter APIs for the next scheduler integration step;
