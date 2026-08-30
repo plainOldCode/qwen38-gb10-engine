@@ -1,7 +1,7 @@
 # Qwen3.8 GB10 Engine Plan
 
 Status: implementation in progress (control-plane, integration hooks, harness, and evidence tooling; live release gates open)
-Last updated: 2026-08-29  
+Last updated: 2026-08-30
 Initial target: Qwen3.8-Flash-Next on 2 x DGX Spark (GB10 / SM121), TP=2
 
 ## 1. Mission
@@ -83,6 +83,17 @@ based on damaged weights. The leading hypothesis is stale or mismatched dynamic
 metadata/state where prefix reuse, request compaction, GDN/Mamba state slots,
 NEXTN verification, QSA sequence tables, and CUDA Graph replay meet. This is a
 hypothesis, not a root-cause claim.
+
+The first source-level candidate is now narrowed to SGLang's graph-buffer
+integration: `CudaGraphBufferRegistry.fill_from()` skipped a `None`
+`mamba_track_*` field without clearing the active prefix, even though
+speculative verify intentionally sets the mask/sequence fields to `None` and
+the legacy input-buffer path clears them.  Q38 patch 005 mirrors that clear on
+the immutable build input.  The paired A7 tracking-boundary and graph BANG
+suites now pass after rebuild, validating this patch against the observed
+reproducer.  It is not yet a blanket SGLang root-cause claim: the full graph
+grow/shrink matrix, native-256K soak, and upstream regression fixture remain
+required before proposing the generic fix upstream.
 
 ### 3.3 DeepSeek design lessons to reuse
 

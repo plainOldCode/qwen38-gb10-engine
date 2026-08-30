@@ -376,11 +376,80 @@ is recorded under `.cache/q38-engine/triton/q38-evidence-v3/` and includes:
   `/tmp/q38-evidence-v3/raw-canary13-a4-lifecycle` with all enabled cases
   passing and post-control health retained.
 
-The current A4 throughput artifact is deliberately not release evidence: the
-host-side run used a four-character prompt-length estimate (`prompt_token_count_exact=false`)
-and the in-container exact run produced no trials because the worker SSH
-known-host check failed.  Its diagnostic medians were C1/C2/C4/C6 aggregate
-25.81/38.98/60.31/79.12 tok/s and 0.962/1.327/2.101/2.538 tokens/J.  An exact
-paired-node throughput run is still required.  The eight-hour native-256K soak,
-complete QSA optimized/reference matrix, and DeepSeek-relative C1/C4/C6
-throughput and tokens/J gates remain open; M6 and M7 are not closed.
+The exact paired-node A4 throughput run is now complete at
+`/tmp/q38-evidence-v3/raw-canary13-a4-throughput-exact-host/throughput-energy.json`.
+The artifact is operationally valid (`status=pass`, exact 256-token prompt,
+paired clock/MTU preflight passed, 12 trials, zero stream errors and
+non-finite values), but it is not a performance gate pass.  Median aggregate
+throughput / tokens-per-joule were:
+
+* C1: 22.594 tok/s / 0.833 tokens/J (stream 22.607 tok/s);
+* C2: 42.532 tok/s / 1.485 tokens/J (stream 26.162 tok/s);
+* C4: 73.759 tok/s / 2.497 tokens/J (stream 19.901 tok/s);
+* C6: 92.179 tok/s / 3.149 tokens/J (stream 19.014 tok/s).
+
+These values remain below the recorded DeepSeek references (C1 72.9, C4
+142.4, C6 177.3 tok/s; C1 1.481, C4 2.814, C6 3.421 tokens/J), and C1 is
+below the Hermes 40 tok/s operational target.  The eight-hour native-256K
+soak, complete QSA optimized/reference matrix, graph-on tracking-boundary
+correctness, and DeepSeek-relative C1/C4/C6 gates remain open; M6 and M7 are
+not closed.
+
+Source inspection then identified a concrete graph-state integration defect:
+SGLang's `CudaGraphBufferRegistry.fill_from()` skipped a `None`
+`mamba_track_indices`, `mamba_track_mask`, or `mamba_track_seqlens` field
+without clearing the active graph-buffer prefix.  The legacy input-buffer path
+does clear those heads, while speculative verify intentionally sets the mask
+and sequence-length fields to `None`.  Q38 patch 005 adds an anchor- and
+post-digest-checked reset of those heads.  It is built as
+`qwen38-gb10-engine:graph-mamba-reset` (`sha256:6bfc9ebd52240c7dc1c6842b42a38c56cd1a8b857d64a43a5210128726c22742`);
+the paired A7 validation was rebuilt on both nodes from the same
+`/opt/q38-engine` payload (`93e5f9b1eefb7255ecaa0f48af8765dfb96fc74a5cc5eac1898976e6ec4bfbf4`).
+The independently built v2 images have different Docker image IDs, so launch
+used the explicit diagnostic `Q38_ALLOW_IMAGE_ID_MISMATCH=1` mode while still
+requiring payload parity and NCCL/clock/MTU parity.
+
+The graph-enabled A7 `tracking-boundary` probe passed with exact 65-token
+boundary input, a healthy API, and no repeated-zero IDs.  The exact-tokenizer
+thinking+tools BANG-001 run then passed 3/3 C1→C2→C1 cycles at 120000-token
+cached/fresh prompts with `detections=0`, raw IDs observable, no ID-0 runs,
+and no non-finite values.  Server logs show the decode replays used
+`cuda graph: True`, with acceptance around 0.62–0.68 rather than the previous
+zero-token failure.  Evidence is retained at
+`.cache/q38-engine/triton/q38-evidence-v3/graph-mamba-reset-a7-tracking/` and
+`.cache/q38-engine/triton/q38-evidence-v3/graph-mamba-reset-a7-bang3/`.
+
+This validates patch 005 for the observed graph/state reproducer, but does not
+close M6/M7 or prove that every graph/state failure has the same cause.  The
+full graph grow/shrink matrix, 100-cycle/native-256K and eight-hour soak,
+optimized-kernel parity, and DeepSeek-relative performance gates remain open;
+the corresponding generic SGLang fix should be proposed upstream only with a
+minimal regression fixture and the same evidence.
+
+## 2026-08-30 graph-mamba-reset release-gate progress
+
+The rebuilt A7 candidate subsequently completed the long correctness probes:
+
+* exact-tokenizer BANG-001 completed 100/100 C1→C2→C1 cycles at 120000-token
+  cached/fresh prompts (`status=pass`, `detections=0`, raw IDs observable,
+  response/prompt counts exact, non-finite values 0).  The summary is
+  `.cache/q38-engine/triton/q38-evidence-v3/graph-mamba-reset-a7-bang100/bang-001-summary.json`;
+* a bounded native-context request completed at exact 260000 prompt tokens
+  (`cycles=1`, `status=pass`, raw-token observable, zero detections, errors 0,
+  non-finite values 0) in
+  `.cache/q38-engine/triton/q38-evidence-v3/graph-mamba-reset-a7-native256k/native-256k-soak.json`.
+  This run intentionally used `--skip-hardware-preflight` after the worker
+  SSH known-host check failed, so it is a context/correctness diagnostic and
+  not the paired M6 soak gate;
+* the isolated optimized/reference QSA fixture passed all six executable
+  checks (BF16 and FP8 E4M3 sparse GQA prefill/chunk plus BF16 MQA prefill and
+  decode), with no non-finite values.  The artifact is
+  `/tmp/q38-evidence-v3/graph-mamba-reset-qsa-parity/qsa-parity.json`.
+
+The A7 graph-state fix therefore clears the observed `!!!!` reproducer under
+both the tracking boundary and 100-cycle graph replay workload, and the
+optimized kernels match the local torch reference for the current fixture.
+The paired hardware-preflight native-256K run, eight-hour mixed-traffic soak,
+full lifecycle matrix on A7, expanded QSA boundary/reference coverage, and
+DeepSeek-relative throughput/tokens-per-joule gates are still required before
+M6/M7 can close.

@@ -30,6 +30,15 @@ NCCL flight recorder (`TORCH_FR_BUFFER_SIZE=2000`, timeout dump and monitoring
 enabled) and persists the dump stem in the mounted Triton cache. Archive both
 `comm_lib_trace_rank_*` files before another dump or restart.
 
+If the two nodes were built independently, Docker image IDs can differ even
+when the Q38 source payload is identical. The strict default still rejects
+that case. A controlled diagnostic may pass
+`--allow-image-id-mismatch` (or `Q38_ALLOW_IMAGE_ID_MISMATCH=1`); the launcher
+then runs the immutable `/opt/q38-engine` inventory probe on both images and
+continues only when the payload digest, NCCL SHA-256, clock, and MTU checks all
+match. This mode is recorded in `.runtime/direct.json` and is not a substitute
+for publishing one reproducible image digest.
+
 After both containers are started, the direct launcher waits for the paired
 ranks and successful `/health` plus `/v1/models` responses before writing
 ownership state. If the legacy `qwen38-flash-next-head` or

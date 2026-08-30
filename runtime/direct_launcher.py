@@ -85,6 +85,11 @@ class DirectLaunchOptions:
     cpuset: str = "5-9,15-19"
     nccl_debug: str = "WARN"
     nccl_cross_nic: str = "0"
+    # Docker image IDs include builder-local config/layer metadata.  Keep
+    # strict ID parity as the default; a controlled diagnostic may allow
+    # separately built images only after their immutable /opt/q38-engine
+    # payloads compare byte-for-byte.
+    allow_image_id_mismatch: bool = False
     skip_clock_preflight: bool = False
     skip_mtu_preflight: bool = False
 
@@ -122,6 +127,7 @@ class DirectLaunchOptions:
             "cpuset": env.get("CPUSET", self.cpuset),
             "nccl_debug": env.get("NCCL_DEBUG", self.nccl_debug),
             "nccl_cross_nic": env.get("NCCL_CROSS_NIC", self.nccl_cross_nic),
+            "allow_image_id_mismatch": env.get("Q38_ALLOW_IMAGE_ID_MISMATCH", "0") == "1" or self.allow_image_id_mismatch,
             "skip_clock_preflight": env.get("Q38_SKIP_CLOCK_PREFLIGHT", "0") == "1" or self.skip_clock_preflight,
             "skip_mtu_preflight": env.get("Q38_SKIP_MTU_PREFLIGHT", "0") == "1" or self.skip_mtu_preflight,
         }
@@ -405,6 +411,39 @@ def _remote_runtime_parity(
     identity = {"worker_image_id": worker_image_id, "worker_nccl_sha256": worker_nccl_sha}
     detail = completed.stderr[-1000:] if completed.returncode else ""
     return completed.returncode == 0 and worker_image_id is not None and worker_nccl_sha is not None, identity, detail
+
+
+_ENGINE_PAYLOAD_PROBE = (
+    "import sys;"
+    "from pathlib import Path;"
+    "sys.path.insert(0, '/opt/q38-engine');"
+    "from vendor.inventory import inventory;"
+    "print(inventory(Path('/opt/q38-engine'))['inventory_sha256'])"
+)
+
+
+def _engine_payload_digest(image: str, *, worker_ssh: str | None = None) -> str | None:
+    """Return the immutable Q38 payload digest from a local or worker image."""
+
+    command = ("docker", "run", "--rm", "--entrypoint", "python3", image, "-c", _ENGINE_PAYLOAD_PROBE)
+    if worker_ssh:
+        command = (
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            worker_ssh,
+            "sh",
+            "-lc",
+            shlex.quote(shlex.join(command)),
+        )
+    completed = _run(command, check=False)
+    for line in reversed(completed.stdout.splitlines()):
+        value = line.strip()
+        if re.fullmatch(r"[0-9a-f]{64}", value):
+            return value
+    return None
 
 
 def _remove_stale(name: str, *, remote: str | None = None) -> None:
@@ -692,7 +731,18 @@ def start_direct(
             f"head_nccl={head_nccl_sha} worker_nccl={worker_identity.get('worker_nccl_sha256')} "
             f"{parity_error}"
         )
-    if worker_identity["worker_image_id"] != head_image_id:
+    image_id_match = worker_identity["worker_image_id"] == head_image_id
+    engine_payload_sha256 = None
+    if not image_id_match and options.allow_image_id_mismatch:
+        head_payload = _engine_payload_digest(profile_image(plan))
+        worker_payload = _engine_payload_digest(profile_image(plan), worker_ssh=options.worker_ssh)
+        if not head_payload or not worker_payload or head_payload != worker_payload:
+            raise EngineError(
+                "paired image IDs differ and diagnostic payload parity failed: "
+                f"head_payload={head_payload} worker_payload={worker_payload}"
+            )
+        engine_payload_sha256 = head_payload
+    if not image_id_match and not options.allow_image_id_mismatch:
         raise EngineError(
             f"worker image ID differs from head: {head_image_id} != {worker_identity['worker_image_id']}"
         )
@@ -761,6 +811,9 @@ def start_direct(
             "paired_identity": {
                 "head_image_id": head_image_id,
                 "worker_image_id": worker_identity["worker_image_id"],
+                "image_id_match": image_id_match,
+                "image_id_mismatch_allowed": options.allow_image_id_mismatch,
+                "engine_payload_sha256": engine_payload_sha256,
                 "head_nccl_sha256": head_nccl_sha,
                 "worker_nccl_sha256": worker_identity["worker_nccl_sha256"],
             },

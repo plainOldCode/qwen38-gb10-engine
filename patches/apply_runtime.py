@@ -24,6 +24,7 @@ from patches.queue import apply_text_replacements, load_specs
 
 TARGET = "python/sglang/srt/managers/scheduler_components/batch_result_processor.py"
 SCHEDULER_TARGET = "python/sglang/srt/managers/scheduler.py"
+GRAPH_BUFFER_TARGET = "python/sglang/srt/model_executor/cuda_graph_buffer_registry.py"
 
 
 REPLACEMENTS: tuple[tuple[str, str], ...] = (
@@ -251,11 +252,45 @@ from sglang.srt.managers.scheduler_input_blocker import SchedulerInputBlocker
 )
 
 
+GRAPH_BUFFER_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        """            else:
+                src = getattr(forward_batch, slot.name, None)
+                if src is None:
+                    continue
+                if not isinstance(src, torch.Tensor):
+""",
+        """            else:
+                src = getattr(forward_batch, slot.name, None)
+                if src is None:
+                    # q38-engine:graph-mamba-track-reset
+                    # Graph replay buffers outlive a single ForwardBatch.
+                    # A speculative verify/idle batch deliberately carries
+                    # None for tracking fields; leaving the active prefix
+                    # untouched replays the previous request's track mask or
+                    # destination into a later graph launch.  The legacy
+                    # input-buffer path clears these heads, so mirror that
+                    # contract before skipping the copy.
+                    if slot.name in {
+                        "mamba_track_indices",
+                        "mamba_track_mask",
+                        "mamba_track_seqlens",
+                    }:
+                        raw_n = slot._raw_n(raw_bs, raw_num_tokens)
+                        slot.buffer[:raw_n].zero_()
+                    continue
+                if not isinstance(src, torch.Tensor):
+""",
+    ),
+)
+
+
 def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
     specs = {spec.patch_id: spec for spec in load_specs(manifest)}
     patch_plan = (
         ("003-q38-raw-token-boundary", TARGET, REPLACEMENTS),
         ("004-q38-runtime-lifecycle", SCHEDULER_TARGET, SCHEDULER_REPLACEMENTS),
+        ("005-q38-graph-mamba-reset", GRAPH_BUFFER_TARGET, GRAPH_BUFFER_REPLACEMENTS),
     )
     results: list[dict[str, object]] = []
     for patch_id, target, replacements in patch_plan:

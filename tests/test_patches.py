@@ -8,6 +8,7 @@ from pathlib import Path
 
 from patches.queue import PatchSpec, apply_text_replacement, apply_text_replacements, load_specs
 from engine.q38_gb10.errors import PatchError
+from patches.apply_runtime import GRAPH_BUFFER_REPLACEMENTS
 
 
 class PatchTests(unittest.TestCase):
@@ -73,6 +74,38 @@ class PatchTests(unittest.TestCase):
             self.assertEqual(second["status"], "already-applied")
             self.assertEqual(second["sha256"], spec.post_sha256)
             self.assertEqual(target.read_text(encoding="utf-8"), updated)
+
+    def test_graph_mamba_none_source_clears_active_head(self):
+        before, after = GRAPH_BUFFER_REPLACEMENTS[0]
+        original = (
+            "def fill_from():\n"
+            "    # mamba_track_indices mamba_track_mask mamba_track_seqlens\n"
+            + before
+            + "                raw_n = slot._raw_n(raw_bs, raw_num_tokens)\n"
+        )
+        updated = original.replace(before, after, 1)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "cuda_graph_buffer_registry.py"
+            target.write_text(original, encoding="utf-8")
+            spec = PatchSpec(
+                patch_id="005-test-graph-mamba-reset",
+                kind="replace",
+                target=target.name,
+                expected_sha256=hashlib.sha256(original.encode()).hexdigest(),
+                post_sha256=hashlib.sha256(updated.encode()).hexdigest(),
+                anchors=("def fill_from(", "mamba_track_indices", "mamba_track_mask", "mamba_track_seqlens"),
+                marker="q38-engine:graph-mamba-track-reset",
+                reason="unit test",
+                profiles=("a7-production-graph-safe",),
+                rollback="restore fixture",
+            )
+            result = apply_text_replacements(spec, root, replacements=GRAPH_BUFFER_REPLACEMENTS)
+            self.assertEqual(result["status"], "applied")
+            content = target.read_text(encoding="utf-8")
+            self.assertIn("slot.buffer[:raw_n].zero_()", content)
+            self.assertIn('slot.name in {', content)
+            self.assertEqual(hashlib.sha256(content.encode()).hexdigest(), spec.post_sha256)
 
 
 if __name__ == "__main__":

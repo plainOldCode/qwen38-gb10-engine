@@ -79,6 +79,23 @@
       "reason": "Drain Q38 request state on operator abort and pause/retract, and avoid the unsafe continue-time allocator flush while overlap/rebootstrap CUDA work is live.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental"],
       "rollback": "Use the previous immutable image; never edit a serving container."
+    },
+    {
+      "id": "005-q38-graph-mamba-reset",
+      "kind": "replace",
+      "target": "python/sglang/srt/model_executor/cuda_graph_buffer_registry.py",
+      "expected_sha256": "28fbde4e1e9f2824928b29283690fed9e7f38cac435d416f355fb92d8ea346fd",
+      "post_sha256": "d1dedfe7c1eff11e9f611778409d6c08f9652820f94c47c46b7af5a30cd0aa75",
+      "anchors": [
+        "def fill_from(",
+        "mamba_track_indices",
+        "mamba_track_mask",
+        "mamba_track_seqlens"
+      ],
+      "marker": "q38-engine:graph-mamba-track-reset",
+      "reason": "Clear graph-resident Mamba tracking heads when a verify/idle ForwardBatch carries None, preventing prior request metadata from being replayed into a later graph launch.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe"],
+      "rollback": "Use the previous immutable image; never edit a serving container."
     }
   ]
 }

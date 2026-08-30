@@ -88,6 +88,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 "worker_cache_dir": args.worker_cache_dir,
                 "head_nccl_dir": args.head_nccl_dir,
                 "worker_nccl_dir": args.worker_nccl_dir,
+                "allow_image_id_mismatch": args.allow_image_id_mismatch,
                 "skip_clock_preflight": args.skip_clock_preflight,
                 "skip_mtu_preflight": args.skip_mtu_preflight,
             }.items()
@@ -251,6 +252,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--worker-cache-dir")
     serve_parser.add_argument("--head-nccl-dir")
     serve_parser.add_argument("--worker-nccl-dir")
+    serve_parser.add_argument(
+        "--allow-image-id-mismatch",
+        action="store_true",
+        help="diagnostic only: accept separately built image IDs after /opt/q38-engine payload parity",
+    )
     serve_parser.add_argument("--skip-clock-preflight", action="store_true", help="explicitly skip read-only 2000 MHz cap verification")
     serve_parser.add_argument("--skip-mtu-preflight", action="store_true", help="explicitly skip read-only CX7 MTU 9000 verification")
     serve_parser.add_argument("--ready-timeout", type=float, default=900.0, help="seconds to wait for both ranks and /health after a direct launch")

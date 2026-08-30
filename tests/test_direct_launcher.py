@@ -77,6 +77,19 @@ class DirectLauncherTests(unittest.TestCase):
         )
         self.assertTrue(plan.options["skip_mtu_preflight"])
 
+    def test_image_id_mismatch_is_opt_in_diagnostic(self):
+        strict = build_direct_plan(
+            load_profile("a7-production-graph-safe"),
+            DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+        )
+        self.assertFalse(strict.options["allow_image_id_mismatch"])
+        with patch.dict("os.environ", {"Q38_ALLOW_IMAGE_ID_MISMATCH": "1"}, clear=False):
+            diagnostic = build_direct_plan(
+                load_profile("a7-production-graph-safe"),
+                DirectLaunchOptions(model_path="/models/qwen", worker_model_path="/worker/models/qwen"),
+            )
+        self.assertTrue(diagnostic.options["allow_image_id_mismatch"])
+
     def test_worker_command_quotes_the_complete_remote_shell_script(self):
         plan = build_direct_plan(
             load_profile("a0-oracle"),
