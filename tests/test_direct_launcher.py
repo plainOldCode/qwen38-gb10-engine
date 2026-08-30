@@ -17,7 +17,7 @@ from runtime.direct_launcher import (
     _remove_stale,
     status_direct,
 )
-from runtime.launcher import reference_environment
+from runtime.launcher import build_launch_plan, reference_environment
 
 
 class DirectLauncherTests(unittest.TestCase):
@@ -105,6 +105,11 @@ class DirectLauncherTests(unittest.TestCase):
             load_profile("a5-production-fp8"), host="0.0.0.0", port=8888, dist_port=26400
         )
         self.assertEqual(environment["PREFILL_MAX_REQUESTS"], "1")
+
+    def test_reference_recipe_rejects_unexpressible_prefill_guard(self):
+        plan = build_launch_plan(load_profile("a5-production-fp8"))
+        self.assertFalse(plan.reference_compatible)
+        self.assertIn("prefill-max-requests", plan.compatibility_note)
 
     def test_production_command_serializes_long_prefill_admission(self):
         plan = build_direct_plan(

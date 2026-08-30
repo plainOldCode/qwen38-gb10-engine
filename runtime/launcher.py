@@ -46,7 +46,14 @@ class LaunchPlan:
 
 def _reference_compatibility(profile: EngineProfile) -> tuple[bool, str]:
     # The current legacy start.sh always appends NEXTN and does not expose a
-    # disable-radix switch. Only the production mapping is semantically exact.
+    # disable-radix or prefill-admission switch. A profile that relies on the
+    # latter must use the direct launcher, otherwise its containment policy
+    # would be silently ignored by the legacy shell script.
+    if profile.prefill_max_requests is not None:
+        return False, (
+            "the legacy recipe cannot express --prefill-max-requests; use the "
+            "direct launcher so speculative prefill admission is enforced"
+        )
     if profile.name == "a5-production-fp8":
         return True, "profile dimensions map one-to-one to the pinned recipe"
     if profile.name == "a6-nvfp4-kv-experimental":

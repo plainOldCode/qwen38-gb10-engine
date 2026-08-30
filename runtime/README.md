@@ -84,3 +84,7 @@ configured `max_running_requests` slots. A4 intentionally leaves the option
 unset so its historical single-stream/radix throughput remains comparable;
 the mixed-prefill overlap experiment and its evidence are documented in
 `docs/IMPLEMENTATION_STATUS.md`.
+
+The compatibility wrapper refuses to launch a profile with this guard because
+the legacy Mia `start.sh` has no corresponding argument; use `--direct` for
+A5/A6/A7/A8 so the bound is actually applied.
