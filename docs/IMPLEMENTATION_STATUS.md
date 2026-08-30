@@ -477,12 +477,10 @@ a compatibility diagnostic for an upstream implementation that may expose
 the generic name.
 
 The candidate image `qwen38-gb10-engine:graph-mamba-reset-v3` passed the
-in-image unit/patch queue (141 tests, two live tests skipped) and has been
-synchronized to the worker.  It is intentionally not promoted while the
-graph-mamba-reset-v2 native-256K soak is active, so the running correctness
-evidence remains attributable to one immutable image.  A new candidate soak,
-paired throughput run, and cache-hit/quarantine regression probe are required
-after a separately approved service replacement.
+in-image unit/patch queue (141 tests, two live tests skipped) and was
+synchronized to the worker.  It was intentionally not promoted while the
+graph-mamba-reset-v2 native-256K soak was active; that historical hold is now
+superseded by the v4 validation below.
 
 ## 2026-08-30 graph-mamba-reset-v4 prepared
 
@@ -490,7 +488,59 @@ The latest source (including the `radix_cache_force_miss` diagnostic gauge)
 was rebuilt as `qwen38-gb10-engine:graph-mamba-reset-v4` with immutable image
 ID `sha256:0d780d196c2c8528d0e25385db8d279e7faef185bbb60306302231a3ada17121`.
 The image passed the in-image 141-test suite, vendor verification, metrics
-sanitizer, and all four runtime patch postconditions.  It is a candidate only:
-the graph-mamba-reset-v2 service and its native-256K soak remain untouched
-until that soak exits, after which v4 must be synchronized to `gx10-02` and
-receive a fresh paired correctness/performance evidence bundle.
+sanitizer, and all four runtime patch postconditions.  The v4 service
+replacement and fresh paired evidence are recorded in the next section.
+
+## 2026-08-30 graph-mamba-reset-v4 validation and C6 quarantine recurrence
+
+The approved Q38-only service replacement was completed with the paired
+`qwen38-gb10-engine:graph-mamba-reset-v4` image (head/worker image ID
+`sha256:0d780d196c2c8528d0e25385db8d279e7faef185bbb60306302231a3ada17121`).
+Both ranks reported runtime NCCL 2.30.7, FP8 E4M3 target/draft KV, NEXTN
+3/1/4, and the intentional 2000 MHz cap.  A fresh provenance bundle records
+equal image/NCCL hashes and equal immutable `/opt/q38-engine` inventories at
+`/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-provenance/20260830T045134Z-incident/`.
+
+The following v4 probes passed:
+
+* exact-tokenizer BANG-001 100-cycle C1→C2→C1 (`detections=0`, raw IDs
+  observable, exact counts, non-finite values 0) at
+  `/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-bang100/`;
+* bounded native-context diagnostic with four exact 260000-token requests,
+  no errors or repeated zeros, at
+  `/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-native256k-diag/`;
+* deterministic tool-call, streaming, and non-destructive lifecycle probes
+  (abort/cache-eviction remain intentionally skipped without
+  `--allow-destructive`); and
+* exact-tokenizer two-rank warmup with successful local and worker Triton
+  cache postconditions at
+  `/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-warmup-exact/`.
+
+The earlier native-256K mixed soak still failed before its eight-hour target:
+after 40 cycles and 1899.44 seconds, four requests in the 50K cache-growth
+workload returned the repeated raw token-ID-0 signature.  The preserved
+failure bundle is
+`/tmp/q38-evidence-v3/graph-mamba-reset-a7-soak8h/failure-bundle/` and the
+server stayed healthy.  This is a correctness failure, not a pass, and its
+raw-token counter was zero only because the HTTP canary path rejected the
+requests before the soak counter could observe generated IDs.
+
+The paired v4 throughput protocol was exact (256 input / 128 output,
+thinking disabled, C1/C2/C4/C6, clocks and MTU preflight passed), but the run
+was not a release result.  C6 trial 2 produced three canary-rejected streams;
+the raw errors and both-rank logs are preserved under
+`/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-throughput/failure-bundle/`.
+Medians from the non-failed rows were C1 33.19 stream tok/s and 0.975
+tokens/J, C2 50.74 aggregate tok/s and 1.499 tokens/J, C4 74.81 aggregate
+tok/s and 2.438 tokens/J, and C6 75.76 aggregate tok/s and 2.496 tokens/J.
+The C6 errors make the aggregate median non-release evidence; all values also
+remain below the recorded DeepSeek references.
+
+Patch 006 successfully prevents a detected lineage from being inserted or
+matched again: after the first three C6 detections, subsequent requests were
+forced to cold prefixes and the server remained healthy.  However, the
+recurrence happened in an eager C6 batch after the C1–C5 graph buckets had
+been exercised, so patch 005/006 contain the symptom but do not establish the
+remaining graph/eager batch-state root cause.  M6 (eight-hour native-256K
+correctness and no recurrence) and M7 (Hermes C1 ≥40 tok/s plus DeepSeek-
+beating C1/C4/C6 throughput and tokens/J) remain open.
