@@ -554,3 +554,8 @@ stream and exact structured-tool probes (the latter with a sufficient
 `/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-final-tool128/`.  These are
 readiness checks only; they do not convert the failed soak or throughput run
 into release evidence.
+
+The machine-readable fail-closed audit is preserved at
+`/tmp/q38-evidence-v3/graph-mamba-reset-a7-v4-release-gate/release-gate.json`;
+its correctness and performance sections remain `passed=false` for the
+failures above.
