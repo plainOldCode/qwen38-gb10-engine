@@ -144,6 +144,43 @@ speculative graph/state or numerical recurrence. The failure bundle is
 `/tmp/q38-evidence-v10/a5-v7-soak-failed-20260831/`; a corrected image and a
 fresh native soak are required before M6 can close.
 
+### 3.2.1 Upstream checkpoint (2026-08-31)
+
+The upstream search now has two public GB10 reports that overlap this plan's
+remaining boundary: SGLang issue #37111 reports semantic corruption from the
+QSA + NEXTN decode CUDA-graph path while the eager control passes, and issue
+#37052 reports dual-rank invalid-probability/NaN termination under the full
+decode graph while graph-off stress passes. These reports are not proof that
+every incident has one cause, but they establish that the generic CUDA graph /
+speculative-state defect is still an upstream SGLang concern.
+
+SGLang PR #37213 is a draft XPU enablement of the already-defined Qwen3.8
+architecture. It stacks on the still-open generic support PR #36497 and lists
+functional Stage 1 as complete while Stage 2 performance work has not started.
+It contains device-portability changes and incorporates the already-merged
+SM121 QSA routing work; it is not a CUDA/GB10 graph-correctness release for
+this engine. PR #36644 (FP8 QSA cache) and PR #37110 (EAGLE draft-extend row
+bounds) remain separate open dependencies.
+
+The implementation-v8 checkpoint therefore freezes the downstream image and
+its evidence rather than adding another speculative kernel guess. Q38 owns
+the pinned image, profile gates, raw-token canary/quarantine, cache/JIT
+postconditions, provenance, and fixed 2,000 MHz comparison protocol. Generic
+QSA/graph/Mamba/NEXTN numerical or state-ownership corrections should be
+accepted from upstream, then consumed by a rebase and the same qualification
+matrix. Until that checkpoint, only an eager/no-decode-graph profile is a
+safe operational fallback; the graph profile is not promoted by a health or
+throughput result alone.
+
+The v8 exact qualification record is
+`results/2026-08-31-implementation-v8-validation.md`. It closes the bounded
+issue regression, two-mode warmup, post-ready JIT audit, QSA parity, stream /
+tool contracts, and 100-cycle BANG evidence. It also records the measured
+effective request capacity of 8 (not the configured ceiling of 28) and the
+valid but DeepSeek-below C1/C2/C4/C6 throughput and tokens/J rows. M6's fresh
+native-256K eight-hour soak and full lifecycle evidence, and M7's
+DeepSeek-beating performance threshold, remain intentionally open.
+
 ### 3.3 DeepSeek design lessons to reuse
 
 The local DeepSeek V4 Flash engine established several practices that transfer

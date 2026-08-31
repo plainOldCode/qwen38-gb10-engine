@@ -121,6 +121,40 @@ speculative graph/state or numerical recurrence, not evidence that patch 015
 closed the generic bug. M6 and M7 remain open until a corrected native soak and
 the DeepSeek-relative performance/energy thresholds pass.
 
+## 2026-08-31 implementation-v8 qualification checkpoint
+
+The paired `qwen38-gb10-engine:implementation-v8` image is immutable and
+equal on both nodes (`sha256:8629b50e281d4f69554fbb10b6070038627ede795f44bc4e0721ee0a0a2cc8b7`).
+Strict provenance confirms an equal 121-file `/opt/q38-engine` payload,
+runtime NCCL 2.30.7, FP8 E4M3 target/draft KV, native context 262,144, and
+the intentional 2,000 MHz cap. The full checkpoint is recorded in
+`results/2026-08-31-implementation-v8-validation.md`.
+
+The exact-tokenizer issue #36537 regression, two-mode 128/1,024/4,096/16,384
+warmup, post-ready JIT audit, seven-check BF16/FP8 QSA parity fixture,
+thinking/tool and SSE stream contracts, and BANG-001 all pass. BANG-001 is
+100/100 cycles and includes the prior v7 cycle-90 boundary with zero raw
+token-zero detections and zero non-finite values. The startup log reports an
+effective request capacity of 8 (Mamba cache 32 with four state slots per
+request), so the configured ceiling of 28 is not used as a concurrency claim.
+
+The fixed-protocol C1/C2/C4/C6 run also completed with exact counts and no
+request/non-finite errors, but it remains a performance **fail** against the
+release requirements: C1/C4/C6 aggregate medians were 31.89/78.38/82.39
+tok/s and 0.875/2.270/2.559 tokens/J, below the recorded DeepSeek references
+and below the Hermes C1 40 tok/s target. No M7 pass is inferred from valid
+measurements.
+
+The v8 native-256K eight-hour soak was intentionally held before launch when
+the upstream status review identified the matching open SGLang GB10 graph
+defects (#37111/#37052). The earlier v7 soak failure remains preserved as the
+long-run failure boundary. This is an explicit qualification checkpoint, not an M6
+correctness release: a fresh soak, approved destructive lifecycle evidence,
+and upstream graph/state correction are still required. The Q38 repository
+continues to own containment, profile gating, raw-token quarantine,
+provenance, and evidence; the generic SGLang kernel/graph correction belongs
+upstream.
+
 ## 2026-08-31 KDA v2 QSA overlay and A5 validation
 
 The paired `qwen38-gb10-engine:kda-v2` image adds a hash-checked, idempotent

@@ -370,3 +370,39 @@ It should assert identical integer indices, finite target logits, and no
 cross-stream writes to another request's Mamba slot. Q38 keeps patch 015 as a
 downstream candidate and does not silently restore the fused path for a
 performance result.
+
+## Upstream sync checkpoint (2026-08-31)
+
+The current public SGLang tracker now contains two reports that overlap the
+remaining Q38 boundary:
+
+* [Issue #37111](https://github.com/sgl-project/sglang/issues/37111) reports
+  silent semantic corruption on 2x GB10/SM121 TP2 when QSA + NEXTN decode
+  graphs are enabled; its eager control passes the same qualification gates.
+* [Issue #37052](https://github.com/sgl-project/sglang/issues/37052) reports
+  dual-rank invalid-probability/NaN termination under the full decode graph;
+  graph-off stress passes and the issue explicitly warns that the asynchronous
+  traceback is not necessarily the producer.
+
+These reports make the ownership boundary concrete: a generic graph/state or
+finite-logit correction should be implemented and reviewed in SGLang. Q38
+should contribute reproducible evidence and keep the raw-token canary,
+quarantine, profile gating, provenance, and fixed-clock comparison locally.
+The Q38 patches are containment/isolation arms, not a reason to claim an
+upstream root cause.
+
+[PR #37213](https://github.com/sgl-project/sglang/pull/37213) is a draft XPU
+enablement PR for the already-defined Qwen3.8-Flash-Next architecture. It
+stacks on the still-open generic support [PR #36497](https://github.com/sgl-project/sglang/pull/36497),
+and its own description marks functional Stage 1 complete while Stage 2
+performance work has not started. It incorporates the merged SM121 routing
+work and adds XPU portability fixes; it is not a CUDA/GB10 decode-graph
+correctness release. [PR #36644](https://github.com/sgl-project/sglang/pull/36644)
+(FP8 QSA KV) and [PR #37110](https://github.com/sgl-project/sglang/pull/37110)
+(EAGLE draft-extend row bounds) remain separate upstream dependencies.
+
+When any of these changes reaches a consumable upstream base, rebase the
+vendor image and rerun, in order: issue #37111/#36537 regression, exact
+100-cycle BANG, two-mode warmup/JIT, QSA parity, native-256K soak, and the
+fixed 2,000 MHz C1/C4/C6 tokens/J comparison. Do not enable the graph profile
+for production merely because `/health` or a throughput probe succeeds.
