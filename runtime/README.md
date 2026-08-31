@@ -90,6 +90,16 @@ false), not a claim that the generic SGLang graph implementation is fixed.
 `a4-nextn-radix-eager` remains the correctness-first fallback until the
 upstream regression is resolved.
 
+Radix reuse and recurrent-state materialization are separate profile
+dimensions. Production profiles pass
+`--mamba-radix-cache-strategy extra_buffer_lazy`; this defers Mamba/GDN state
+materialization until the accepted speculative prefix is known and avoids the
+LRU state-lineage mismatch described in [SGLang issue #36537](https://github.com/sgl-project/sglang/issues/36537).
+The `a4-nextn-radix-eager` profile explicitly passes
+`--mamba-radix-cache-strategy extra_buffer` as an eager A/B comparison arm.
+Do not copy the eager setting into a production profile without recording the
+resulting correctness and cache-occupancy evidence.
+
 The production containment profiles (A5/A6/A7/A8) also set
 `prefill_max_requests=1`, which the direct launcher emits as
 `--prefill-max-requests 1`. This is an admission bound for long speculative

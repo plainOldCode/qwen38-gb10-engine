@@ -1323,3 +1323,70 @@ The optimized KDA path or a boundary reached only by it remains the leading
 candidate; the next upstream regression must capture draft KV casts, draft
 logits, and QSA output for both routes. The detailed report is
 `results/2026-08-31-kda-off-a1.md`; M6 and M7 remain open.
+
+## 2026-08-31 A5 lazy Mamba radix strategy (#36537)
+
+The latest public investigation of [SGLang issue #36537](https://github.com/sgl-project/sglang/issues/36537)
+identifies an eager radix-state boundary: `extra_buffer` can materialize
+Mamba/GDN state before the accepted NEXTN prefix is known, and LRU recycling
+can leave draft and target state on different lineages. The profile model now
+defaults to `extra_buffer_lazy`; A4 explicitly retains eager `extra_buffer` as
+the comparison arm. Direct launch plans export the strategy to both ranks,
+and profile tests cover the default and the explicit A/B override.
+
+A fresh A5 process (`qwen38-gb10-engine:implementation-v1`, image ID
+`sha256:90e47e29a55be7101a18455ee77bf224a2588cd7413fb9526de345c8e736948b`)
+passed the issue-shaped thinking/tools request and its non-thinking control
+with exact token counts, structured tool output, observable raw IDs, and no
+non-finite values. The same process passed `pause(retract) → continue` and all
+non-destructive lifecycle cases. The paired preflight observed 1,982/1,969 MHz
+and CX7 MTU 9000 on head/worker.
+
+The exact 256-input/128-output performance slice recorded C1 median 31.07
+stream tok/s and 1.021 tokens/J, C4 median 72.56 aggregate tok/s and 2.351
+tokens/J, and C6 median 83.95 aggregate tok/s and 2.929 tokens/J. Every C6
+trial produced six fail-closed HTTP 400 canary responses after the server
+logged `NaN detected in verify: target model logits`; the process remained
+healthy, but those rows cannot count toward M7. The reviewed details are in
+`results/2026-08-31-a5-lazy-c6-diagnostic.md`, with raw evidence under
+`/tmp/q38-evidence-v10/a5-lazy-fresh/`.
+
+This closes the profile-policy implementation and confirms the public
+eager-vs-lazy boundary, but it does not close the separate full-graph/C6
+speculative state failure. M6 still requires native-256K lifecycle/soak and
+post-ready JIT evidence; M7 remains open until a correctness-passing A5
+exceeds the DeepSeek C1/C4/C6 throughput and tokens/J references.
+
+## 2026-08-31 implementation-v4 rebuild and final A5 check
+
+The rebuilt `qwen38-gb10-engine:implementation-v4` image was verified and
+synced with equal image IDs on both Sparks. It booted the native-262,144 A5
+profile with FP8 target/draft KV, NEXTN 3/1/4, lazy Mamba/GDN radix state,
+2000-MHz caps, and MTU-9000 links. NCCL evidence again showed
+`torch.cuda.nccl.version()`, the mapped library, and the paired head/worker
+SHA all at 2.30.7.
+
+The fresh public issue-shaped thinking/tools request reproduced the remaining
+failure: target-verify logged non-finite logits, then the raw-token canary
+observed the repeated ID-0 run at decode positions `[0, 1, 2, 3]` and returned
+HTTP 400. This confirms that `extra_buffer_lazy` is applied and useful as a
+profile containment, but is not a complete fix for the full graph/speculative
+boundary. The service stayed healthy and was stopped after evidence capture;
+the reviewed report is `results/2026-08-31-a5-v4-final.md`.
+
+The post-ready JIT audit completed all four exact shape requests with finite
+responses, but both ranks created a new causal-conv Triton cache family after
+readiness. The fail-closed result is retained under
+`/tmp/q38-evidence-v10/a5-final/jit/`; the warmup ladder must include this
+family before an M6 release claim. Native-256K soak, complete lifecycle/
+recovery evidence, and M7 performance/energy gates remain open.
+
+The issue harness now writes a redacted `issue-36537-regression.json` even
+when the server rejects the request with HTTP 400, preserving the error type,
+status, and bounded response body for the canary audit. The change is included
+in `qwen38-gb10-engine:implementation-v5`
+(`sha256:0eec06e8181a04975c8f8f7a0a80854805ef27c6f3cbbe5455211cd1a3b2da7f`),
+which was verified and synchronized with the same image ID on gx10-02. The
+image build ran 189 repository tests successfully. The live A5 failure report
+above remains v4 evidence; v5 was not relaunched solely to repeat an already
+captured failing boundary.

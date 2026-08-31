@@ -80,7 +80,13 @@ class EngineProfile:
     reasoning_parser: str = "auto"
     tool_call_parser: str = "auto"
     mamba_ssm_dtype: str = "float32"
-    mamba_radix_cache_strategy: str = "extra_buffer"
+    # Qwen NEXTN must not eagerly materialize a Mamba/GDN checkpoint before
+    # the target knows how many draft tokens were accepted.  Under LRU
+    # pressure the eager strategy can recycle a state-bearing radix node and
+    # leave the draft/target pair desynchronized (the token-ID-0 failure
+    # reported in SGLang #36537).  Keep the safer lazy strategy as the default;
+    # the eager strategy remains available only for an explicit A/B arm.
+    mamba_radix_cache_strategy: str = "extra_buffer_lazy"
     mamba_track_interval: int = 64
     mamba_full_memory_ratio: float | None = 0.30
     cuda_graph_bs_decode: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16)

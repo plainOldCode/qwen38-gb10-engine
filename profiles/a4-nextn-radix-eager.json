@@ -8,6 +8,7 @@
   "decode_graph": false,
   "speculative": true,
   "radix_reuse": true,
+  "mamba_radix_cache_strategy": "extra_buffer",
   "target_kv_cache": "fp8_e4m3",
   "draft_kv_cache": "fp8_e4m3",
   "metadata": {"stage": "radix", "allow_yarn": false}

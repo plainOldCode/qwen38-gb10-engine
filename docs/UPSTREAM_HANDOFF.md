@@ -297,3 +297,26 @@ assert finite draft logits before top-k, and then repeat the long
 thinking/tools C1→C2→C1 transition. Q38 should retain the explicit format
 selection, fail-closed canary/quarantine, and diagnostic BF16 arm until the
 generic SGLang correction is reviewed and passes the same matrix.
+
+## Lazy Mamba/GDN radix-state materialization (2026-08-31)
+
+The latest investigation in [SGLang issue #36537](https://github.com/sgl-project/sglang/issues/36537)
+corrects the failure model for the radix path. Eager `extra_buffer` can
+materialize a recurrent state before NEXTN acceptance is known; when the LRU
+recycles a state-bearing radix node, draft and target lineages can become
+inconsistent and reject every proposed token. The runtime exposes
+`--mamba-radix-cache-strategy extra_buffer_lazy`, which defers materialization
+and keeps radix reuse enabled. Q38 now makes that the A5/A6/A7 policy while A4
+explicitly preserves eager `extra_buffer` for a controlled comparison.
+
+The fresh A5 lazy process passed the issue-shaped thinking/tools request,
+non-thinking control, and retract recovery with exact raw-token evidence. It
+still failed the separate full-graph C6 stress: target-verify logits became
+non-finite and the Q38 canary rejected six requests per trial. This confirms
+that lazy materialization addresses the eager LRU boundary but does not prove
+that the remaining graph/C6 recurrence is fixed. The generic SGLang change
+should therefore combine lazy state materialization with a state/graph epoch,
+request-slot ownership, and an eager fallback when graph metadata or logits
+are invalid. The Q38 repository owns the profile policy, canary/quarantine,
+and evidence gates; it must not advertise this diagnostic as a complete
+upstream fix.

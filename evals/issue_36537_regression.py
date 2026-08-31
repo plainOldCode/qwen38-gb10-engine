@@ -133,6 +133,44 @@ def _post(base_url: str, body: dict[str, Any], *, api_key: str | None) -> dict[s
     return payload
 
 
+def failure_result(
+    exc: BaseException,
+    *,
+    model: str,
+    reasoning_effort: str | None,
+) -> dict[str, Any]:
+    """Build a redaction-safe artifact when the provider rejects a request.
+
+    A repeated-zero canary is deliberately returned as HTTP 400.  The
+    failure must still leave an auditable artifact; otherwise the most
+    important regression would only exist in an operator's terminal output.
+    ``HTTPError.read`` is best-effort because some transports close the body
+    while raising the exception.
+    """
+
+    detail: dict[str, Any] = {
+        "type": type(exc).__name__,
+        "message": str(exc),
+    }
+    if isinstance(exc, urllib.error.HTTPError):
+        detail["status"] = exc.code
+        try:
+            body = exc.read(4096).decode("utf-8", errors="replace")
+        except Exception as read_exc:  # pragma: no cover - transport-specific
+            detail["body_read_error"] = f"{type(read_exc).__name__}: {read_exc}"
+        else:
+            if body:
+                detail["body"] = body
+    return {
+        "issue": ISSUE_URL,
+        "model": model,
+        "reasoning_effort": reasoning_effort,
+        "cases": [],
+        "status": "fail",
+        "error": detail,
+    }
+
+
 def run(
     base_url: str,
     model: str,
@@ -197,6 +235,13 @@ def main() -> int:
             include_control=not args.no_control,
         )
     except (OSError, urllib.error.URLError, urllib.error.HTTPError, ValueError, json.JSONDecodeError) as exc:
+        result = failure_result(
+            exc,
+            model=args.model,
+            reasoning_effort=args.reasoning_effort or None,
+        )
+        if args.output_dir:
+            write_artifact(args.output_dir, "issue-36537-regression.json", result)
         print(f"issue #36537 regression failed: {exc}", file=sys.stderr)
         return 2
     if args.output_dir:

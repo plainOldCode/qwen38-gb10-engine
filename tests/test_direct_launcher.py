@@ -106,6 +106,12 @@ class DirectLauncherTests(unittest.TestCase):
         )
         self.assertEqual(environment["PREFILL_MAX_REQUESTS"], "1")
 
+    def test_reference_environment_exports_lazy_radix_strategy(self):
+        environment = reference_environment(
+            load_profile("a5-production-fp8"), host="0.0.0.0", port=8888, dist_port=26400
+        )
+        self.assertEqual(environment["MAMBA_RADIX_CACHE_STRATEGY"], "extra_buffer_lazy")
+
     def test_reference_recipe_rejects_unexpressible_prefill_guard(self):
         plan = build_launch_plan(load_profile("a5-production-fp8"))
         self.assertFalse(plan.reference_compatible)

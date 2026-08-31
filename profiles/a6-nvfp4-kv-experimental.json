@@ -9,6 +9,7 @@
   "decode_graph": true,
   "speculative": true,
   "radix_reuse": true,
+  "mamba_radix_cache_strategy": "extra_buffer_lazy",
   "target_kv_cache": "nvfp4",
   "draft_kv_cache": "nvfp4",
   "metadata": {"stage": "experimental", "allow_yarn": false, "quarantine": true}

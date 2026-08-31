@@ -1,6 +1,6 @@
 {
   "name": "a5-production-fp8",
-  "description": "Intended native-256K production path with FP8 target and draft KV.",
+  "description": "Intended native-256K production path with FP8 KV and lazy Mamba radix state materialization.",
   "context_length": 262144,
   "max_running_requests": 28,
   "mem_fraction_static": 0.82,
@@ -9,6 +9,7 @@
   "decode_graph": true,
   "speculative": true,
   "radix_reuse": true,
+  "mamba_radix_cache_strategy": "extra_buffer_lazy",
   "target_kv_cache": "fp8_e4m3",
   "draft_kv_cache": "fp8_e4m3",
   "metadata": {"stage": "production", "allow_yarn": false}

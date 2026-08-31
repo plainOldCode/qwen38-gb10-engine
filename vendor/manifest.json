@@ -13,15 +13,15 @@
     "sglang_commit": "d91c3682b0b429e4c70df63cd57f819588ce29b0",
     "overlay_commits": ["3ea3a37a1", "12070370f"],
     "overlay_source": "Qiaolin-Yu/sglang-qwen-next#38",
-    "observed_local_image_id": "sha256:41ee17919ad61448fe0b6f87df4f8efdcece259bbf2637d108f70374fbc344ed",
-    "observed_local_image_tag": "qwen38-gb10-engine:scheduler-guard-v10",
+    "observed_local_image_id": "sha256:5dfc5ec2f2d0d541b2bc572b784605b254df80b71dcd94fceaec6818f1ca95dd",
+    "observed_local_image_tag": "qwen38-gb10-engine:implementation-v3",
     "observed_local_image_verified_at": "2026-08-31"
   },
   "software": {
     "pytorch": "2.13.0+cu130",
     "cuda": "13.0",
     "nccl_runtime": "2.30.7",
-    "nccl_build_public": "2.29.7"
+    "nccl_build_public": "2.30.7"
   },
   "hardware": {
     "nodes": 2,

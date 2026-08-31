@@ -16,7 +16,7 @@ from typing import Any, Sequence
 
 
 RUNTIME_VERSION = "2.30.7"
-PUBLIC_BUILD_VERSION = "2.29.7"
+PUBLIC_BUILD_VERSION = "2.30.7"
 CONTAINER_REPORT = (
     "python3 -c 'import torch; print(\"torch_nccl=\", torch.cuda.nccl.version())' "
     "; grep -ao 'libnccl.so[^ ]*' /proc/1/maps | sort -u"

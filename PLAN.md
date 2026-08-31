@@ -33,6 +33,7 @@ and must remain observable without being misclassified as corruption.
 | Later context track | 1M static YaRN, only after native-context closure |
 | Weight format | ModelOpt NVFP4 checkpoint |
 | Production KV baseline | FP8 E4M3 |
+| Mamba/GDN radix state | `extra_buffer_lazy` in production; eager `extra_buffer` only as an explicit A/B diagnostic |
 | Speculation target | In-checkpoint NEXTN, 3/1/4 |
 | First correctness oracle | Eager, no speculation, no radix reuse, FP8 KV |
 | Primary workload | Text reasoning plus structured tool calling |
@@ -112,6 +113,18 @@ identity vector is absent or undersized. The v8 A4 image passed the same
 100-cycle BANG with radix reuse enabled; this strongly validates the candidate
 against the observed recurrence but still requires the native soak and
 upstream slot-level regression before it is considered a generic SGLang fix.
+
+The latest public investigation of SGLang issue #36537 identifies a separate
+radix-state materialization boundary: eager `extra_buffer` can materialize
+Mamba/GDN state before the accepted speculative length is known. Under LRU
+recycling, a state-bearing radix node can then be reused with a draft/target
+lineage mismatch and reject every NEXTN token, surfacing as the same raw-ID-0
+signature. The downstream production policy therefore uses
+`extra_buffer_lazy`, which defers that materialization while keeping radix
+reuse enabled. `extra_buffer` remains available only for a named comparison
+arm (A4) so a result cannot silently mix the two policies. This is a profile
+containment decision, not proof that all remaining graph/state failures share
+that cause; see [SGLang #36537](https://github.com/sgl-project/sglang/issues/36537).
 
 ### 3.3 DeepSeek design lessons to reuse
 

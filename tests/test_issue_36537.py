@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
+import urllib.error
 import unittest
 
-from evals.issue_36537_regression import request_body, validate_response
+from evals.issue_36537_regression import failure_result, request_body, validate_response
 
 
 class Issue36537RegressionTests(unittest.TestCase):
@@ -63,6 +65,19 @@ class Issue36537RegressionTests(unittest.TestCase):
         result = validate_response(payload, mode="thinking-tools")
         self.assertEqual(result["status"], "pass")
         self.assertTrue(result["token_count_exact"])
+
+    def test_provider_failure_is_preserved_for_artifact_writers(self):
+        error = urllib.error.HTTPError(
+            "http://localhost/v1/chat/completions",
+            400,
+            "bad request",
+            {},
+            io.BytesIO(b'{"error":"raw token canary"}'),
+        )
+        result = failure_result(error, model="Qwen3.8-Flash-Next-NVFP4", reasoning_effort="low")
+        self.assertEqual(result["status"], "fail")
+        self.assertEqual(result["error"]["status"], 400)
+        self.assertIn("raw token canary", result["error"]["body"])
 
 
 if __name__ == "__main__":

@@ -29,10 +29,12 @@ PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a8-nextn-draft-eager
 PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a0-oracle --direct --dry-run \
   --model-path /path/to/model-snapshot --worker-model-path /path/to/model-snapshot
 
-# direct launch waits for both ranks and API readiness (default 900 s); use
-# a4-nextn-radix-eager until the graph/speculation regression is closed.
+# direct launch waits for both ranks and API readiness (default 900 s). The
+# production profiles use lazy Mamba/GDN radix-state materialization; keep A4
+# available as the explicit eager comparison/fallback until all release gates
+# close.
 Q38_API_KEY=... PYTHONPATH=. python3 -m engine.q38_gb10.cli serve \
-  --profile a4-nextn-radix-eager --direct --ready-timeout 900
+  --profile a5-production-fp8 --direct --ready-timeout 900
 
 # launch/observe/stop the repository-owned wrapper (A5 only after M6/M7 pass)
 Q38_API_KEY=... PYTHONPATH=. python3 -m engine.q38_gb10.cli serve --profile a4-nextn-radix-eager
@@ -120,3 +122,12 @@ The Q38 lifecycle patch skips SGLang's `continue_generation` allocator flush by
 default (`Q38_ALLOW_CONTINUE_EMPTY_CACHE=0`) because the flush can race pending
 overlap/rebootstrap CUDA work. Set it to `1` only for an explicitly isolated
 forensics run and retain both-rank logs; it is not a production recovery step.
+
+The production radix-state policy is `extra_buffer_lazy`. It keeps prefix
+reuse enabled but defers Mamba/GDN state materialization until NEXTN acceptance
+is known, avoiding the eager LRU state-lineage boundary tracked in [SGLang
+issue #36537](https://github.com/sgl-project/sglang/issues/36537). A4 sets
+`extra_buffer` explicitly for A/B comparison only. If an experiment changes
+this strategy, record the resolved profile, KV/cache occupancy, speculative
+acceptance, and raw-token canary result in the run manifest; a faster trial
+with unobservable raw IDs is not a correctness result.

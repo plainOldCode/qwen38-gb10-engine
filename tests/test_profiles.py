@@ -32,10 +32,20 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("--speculative-accept-threshold-acc", args)
         self.assertIn("fp8_e4m3", args)
         self.assertTrue(profile.radix_reuse)
+        self.assertEqual(profile.mamba_radix_cache_strategy, "extra_buffer_lazy")
+        self.assertIn("extra_buffer_lazy", args)
         self.assertEqual(profile.prefill_max_requests, 1)
         self.assertIn("--prefill-max-requests", args)
         self.assertEqual(profile.speculative_accept_threshold_single, 1.0)
         self.assertEqual(profile.effective_cuda_graph_buckets[-3:], (20, 24, 28))
+
+    def test_eager_radix_strategy_is_explicit_comparison_arm(self):
+        profile = load_profile("a4-nextn-radix-eager")
+        self.assertEqual(profile.mamba_radix_cache_strategy, "extra_buffer")
+
+    def test_default_radix_strategy_is_lazy(self):
+        profile = load_profile("a5-production-fp8")
+        self.assertEqual(profile.mamba_radix_cache_strategy, "extra_buffer_lazy")
 
     def test_graph_safe_production_falls_back_eager_above_c5(self):
         profile = load_profile("a7-production-graph-safe")
