@@ -68,6 +68,15 @@ def _finite_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
+def _passed_checks(report: Mapping[str, Any], field: str = "checks") -> bool:
+    """Return true only for a non-empty report whose checks all passed."""
+
+    checks = report.get(field)
+    if not isinstance(checks, (list, tuple)) or not checks:
+        return False
+    return all(isinstance(item, Mapping) and item.get("passed") is True for item in checks)
+
+
 def _check(name: str, passed: bool, observed: Any, required: Any) -> dict[str, Any]:
     return {"name": name, "passed": bool(passed), "observed": observed, "required": required}
 
@@ -81,6 +90,9 @@ def evaluate_correctness(
     tool: Mapping[str, Any] | None = None,
     warmup: Mapping[str, Any] | None = None,
     provenance: Mapping[str, Any] | None = None,
+    issue: Mapping[str, Any] | None = None,
+    qsa: Mapping[str, Any] | None = None,
+    jit: Mapping[str, Any] | None = None,
     required_cycles: int = 100,
     required_soak_seconds: int = 8 * 60 * 60,
 ) -> dict[str, Any]:
@@ -212,6 +224,56 @@ def evaluate_correctness(
             _check("tool-token-count-exact", tool.get("token_count_exact") is True, tool.get("token_count_exact"), True),
             _check("tool-token-zero", tool.get("raw_token_zero") is False, tool.get("raw_token_zero"), False),
             _check("tool-nonfinite", _integer(tool.get("nonfinite_numeric_values", 1), default=1) == 0, tool.get("nonfinite_numeric_values"), 0),
+        ]
+    )
+    # These three reports are independent correctness gates in PLAN.md.  Do
+    # not let a passing BANG/stream/tool run hide a missing numerical fixture,
+    # JIT postcondition, or public issue-shaped regression artifact.
+    issue = issue or {}
+    issue_cases = issue.get("cases", [])
+    if not isinstance(issue_cases, (list, tuple)):
+        issue_cases = []
+    issue_case_maps = [item for item in issue_cases if isinstance(item, Mapping)]
+    issue_exact = bool(issue_case_maps) and all(item.get("token_count_exact") is True for item in issue_case_maps)
+    issue_observable = bool(issue_case_maps) and all(item.get("raw_token_ids_observable") is True for item in issue_case_maps)
+    issue_zero_free = bool(issue_case_maps) and all(item.get("raw_token_zero") is False for item in issue_case_maps)
+    issue_nonfinite = bool(issue_case_maps) and all(_integer(item.get("nonfinite_numeric_values", 1), default=1) == 0 for item in issue_case_maps)
+    checks.extend(
+        [
+            _check("issue-regression-status", issue.get("status") == "pass", issue.get("status"), "pass"),
+            _check("issue-regression-cases", len(issue_case_maps) >= 2 and all(item.get("status") == "pass" for item in issue_case_maps), len(issue_case_maps), ">=2 passing cases"),
+            _check("issue-regression-token-count-exact", issue_exact, issue_exact, True),
+            _check("issue-regression-raw-token-observable", issue_observable, issue_observable, True),
+            _check("issue-regression-token-zero", issue_zero_free, issue_zero_free, True),
+            _check("issue-regression-nonfinite", issue_nonfinite, issue_nonfinite, True),
+        ]
+    )
+    qsa = qsa or {}
+    qsa_manifest = qsa.get("manifest") if isinstance(qsa.get("manifest"), Mapping) else {}
+    qsa_phases = qsa_manifest.get("phases", []) if isinstance(qsa_manifest, Mapping) else []
+    qsa_formats = qsa_manifest.get("kv_formats", []) if isinstance(qsa_manifest, Mapping) else []
+    qsa_nonfinite = [item.get("nonfinite_values", 1) for item in qsa.get("checks", []) if isinstance(item, Mapping)]
+    checks.extend(
+        [
+            _check("qsa-parity-status", qsa.get("status") == "pass", qsa.get("status"), "pass"),
+            _check("qsa-parity-checks", _passed_checks(qsa), len(qsa.get("checks", [])) if isinstance(qsa.get("checks"), list) else 0, "all checks pass"),
+            _check("qsa-parity-phases", set(qsa_phases) >= {"prefill", "decode", "verify"}, qsa_phases, "prefill/decode/verify"),
+            _check("qsa-parity-kv-formats", {"bf16", "fp8_e4m3"}.issubset(set(qsa_formats)), qsa_formats, "BF16 and FP8 E4M3"),
+            _check("qsa-parity-nonfinite", bool(qsa_nonfinite) and all(_integer(value, default=1) == 0 for value in qsa_nonfinite), qsa_nonfinite, 0),
+        ]
+    )
+    jit = jit or {}
+    jit_post = jit.get("post_ready_changes") if isinstance(jit.get("post_ready_changes"), Mapping) else {}
+    jit_worker_post = jit.get("worker_post_ready_changes") if isinstance(jit.get("worker_post_ready_changes"), Mapping) else {}
+    jit_cache = jit.get("cache_postcondition") if isinstance(jit.get("cache_postcondition"), Mapping) else {}
+    jit_worker_cache = jit.get("worker_cache_postcondition") if isinstance(jit.get("worker_cache_postcondition"), Mapping) else {}
+    checks.extend(
+        [
+            _check("jit-audit-status", jit.get("status") == "pass", jit.get("status"), "pass"),
+            _check("jit-audit-post-ready", jit_post.get("passed") is True and jit_worker_post.get("passed") is True, {"head": jit_post.get("passed"), "worker": jit_worker_post.get("passed")}, "paired post-ready pass"),
+            _check("jit-audit-cache-postcondition", jit_cache.get("passed") is True and jit_worker_cache.get("passed") is True, {"head": jit_cache.get("passed"), "worker": jit_worker_cache.get("passed")}, "paired cache postcondition pass"),
+            _check("jit-audit-unexpected", not jit_post.get("unexpected_entries") and not jit_worker_post.get("unexpected_entries"), {"head": jit_post.get("unexpected_entries"), "worker": jit_worker_post.get("unexpected_entries")}, "none"),
+            _check("jit-audit-nonfinite", _integer(jit.get("nonfinite_numeric_values", 1), default=1) == 0, jit.get("nonfinite_numeric_values"), 0),
         ]
     )
     warmup = warmup or {}

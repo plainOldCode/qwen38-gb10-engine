@@ -11,6 +11,31 @@ class GateTests(unittest.TestCase):
         result = evaluate_correctness(bang=None, lifecycle=None, soak=None)
         self.assertFalse(result["passed"])
 
+    def test_missing_advanced_correctness_artifacts_fail_closed(self):
+        lifecycle = {
+            "results": [
+                {
+                    "name": name,
+                    "status": "pass",
+                    "nonfinite_numeric_values": 0,
+                    "raw_token_ids_observable": name not in {"disconnect", "abort", "retract", "cache-eviction"},
+                }
+                for name in sorted(EXPECTED_LIFECYCLE_VARIANTS)
+            ]
+        }
+        result = evaluate_correctness(
+            bang={"status": "pass", "raw_token_ids_observable": True, "detections": 0, "completed_cycles": 100, "token_count_exact": True, "nonfinite_numeric_values": 0, "manifest": {"token_count_exact": True}},
+            lifecycle=lifecycle,
+            soak={"status": "pass", "elapsed_seconds": 8 * 60 * 60, "token_count_exact": True, "raw_token_observable_responses": 1, "raw_token_zero_detections": 0, "errors": 0, "nonfinite_numeric_values": 0, "manifest": {"native_context_length": 262144, "token_count_exact": True, "traffic": [{"context_target": 260000}]}},
+            stream={"status": "pass", "nonfinite_numeric_values": 0},
+            tool={"status": "pass", "exact_expected_call": True, "token_count_exact": True, "raw_token_zero": False, "nonfinite_numeric_values": 0},
+            warmup={"status": "pass", "request_errors": [], "nonfinite_numeric_values": 0, "cache_postcondition": {"passed": True}, "worker_cache_postcondition": {"passed": True}},
+            provenance={"runtime_equality": {"passed": True}, "worker_equality": {"status": "equal"}},
+        )
+        self.assertFalse(result["passed"])
+        names = {check["name"] for check in result["checks"] if not check["passed"]}
+        self.assertTrue({"issue-regression-status", "qsa-parity-status", "jit-audit-status"}.issubset(names))
+
     def test_correctness_rejects_untokenized_or_malformed_evidence(self):
         result = evaluate_correctness(
             bang={
@@ -116,6 +141,26 @@ class GateTests(unittest.TestCase):
             soak=soak,
             stream={"status": "pass", "nonfinite_numeric_values": 0},
             tool={"status": "pass", "exact_expected_call": True, "token_count_exact": True, "raw_token_zero": False, "nonfinite_numeric_values": 0},
+            issue={
+                "status": "pass",
+                "cases": [
+                    {"status": "pass", "token_count_exact": True, "raw_token_ids_observable": True, "raw_token_zero": False, "nonfinite_numeric_values": 0},
+                    {"status": "pass", "token_count_exact": True, "raw_token_ids_observable": True, "raw_token_zero": False, "nonfinite_numeric_values": 0},
+                ],
+            },
+            qsa={
+                "status": "pass",
+                "checks": [{"passed": True, "nonfinite_values": 0}],
+                "manifest": {"phases": ["prefill", "decode", "verify"], "kv_formats": ["bf16", "fp8_e4m3"]},
+            },
+            jit={
+                "status": "pass",
+                "post_ready_changes": {"passed": True, "unexpected_entries": []},
+                "worker_post_ready_changes": {"passed": True, "unexpected_entries": []},
+                "cache_postcondition": {"passed": True},
+                "worker_cache_postcondition": {"passed": True},
+                "nonfinite_numeric_values": 0,
+            },
             warmup={
                 "status": "pass",
                 "request_errors": [],

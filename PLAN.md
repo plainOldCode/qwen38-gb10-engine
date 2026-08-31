@@ -385,13 +385,14 @@ environment. Profile resolution is printed in normalized, redacted form before
 launch. The initial profiles are `a0-oracle`, `a1-nextn-eager`,
 `a2-target-graph`, `a3-nextn-graph`, `a4-nextn-radix-eager`,
 `a5-production-fp8`, `a6-nvfp4-kv-experimental`, and the graph-safe
-`a7-production-graph-safe` fallback. The non-release `a8-nextn-draft-eager`
+`a7-production-graph-safe` diagnostic. The non-release `a8-nextn-draft-eager`
 arm keeps the target graph while forcing the independent NEXTN draft graph
 eager for graph-path isolation. A7 keeps the production FP8/NEXTN/radix
 settings, serializes speculative prefill admission, forces the independent
 draft graph eager, limits target CUDA-Graph decode buckets, and uses eager
-fallback above the validated boundary until the C6/compaction interaction is
-fixed.
+fallback above the validated boundary. It is not an operational release
+fallback while the GB10 graph/state defects tracked in SGLang #37111/#37052
+remain open; A0/A1 are the no-graph qualification arms.
 
 SGLang's pause, continue, abort, flush, health, load, and metrics controls remain
 available behind the operator interface. A paused server is reported separately
@@ -445,7 +446,7 @@ recorded.
 | A4 | off | on | on | FP8 | Prefix/GDN lifetime without graph |
 | A5 | on | on | on | FP8 | Intended production path |
 | A6 | on | on | on | NVFP4 | KV-format experiment after A5 closes |
-| A7 | target capped C1--C5; draft eager | on | on | FP8 | Graph-safe production fallback; eager above C5 |
+| A7 | target capped C1--C5; draft eager | on | on | FP8 | Non-release graph-limited diagnostic; eager above C5 |
 | A8 | target graph | on (draft eager) | off | FP8 | Non-release draft/target graph isolation |
 
 All arms keep weights, prompts, tokenized lengths, seed, sampling, topology,

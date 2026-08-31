@@ -1,6 +1,6 @@
 {
   "name": "a7-production-graph-safe",
-  "description": "Native-256K production candidate: FP8/NEXTN/lazy-radix with decode graphs limited to C1-C5 until the C6 graph state fault is fixed.",
+  "description": "Non-release graph-limited diagnostic: FP8/NEXTN/lazy-radix with target decode graphs limited to C1-C5; do not promote until the upstream GB10 graph/state defects are fixed.",
   "context_length": 262144,
   "max_running_requests": 28,
   "mem_fraction_static": 0.82,
@@ -16,5 +16,5 @@
   "mamba_radix_cache_strategy": "extra_buffer_lazy",
   "target_kv_cache": "fp8_e4m3",
   "draft_kv_cache": "fp8_e4m3",
-  "metadata": {"stage": "production-graph-safe", "allow_yarn": false, "graph_c6": "eager-fallback"}
+  "metadata": {"stage": "graph-limited-diagnostic", "allow_yarn": false, "graph_c6": "eager-fallback", "release_candidate": false, "upstream_blockers": ["sglang#37111", "sglang#37052"]}
 }

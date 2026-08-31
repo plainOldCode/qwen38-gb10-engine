@@ -62,13 +62,15 @@ Release evidence also requires exact prompt/provider token-count parity,
 finite numeric telemetry, and paired worker cache/runtime provenance.
 
 Until the generic SGLang speculative-graph/state fix is released and passes
-the Q38 regression matrix, use `a4-nextn-radix-eager` for correctness-first
-serving. The intended A5 production profile now uses
+the Q38 regression matrix, use the eager oracle (`a0-oracle`) or run the
+no-graph arm (`a1-nextn-eager`) only after its exact qualification. The
+`a4-nextn-radix-eager` profile is a radix-materialization comparison arm, not a
+default production fallback. The intended A5 production profile now uses
 `--mamba-radix-cache-strategy extra_buffer_lazy`, the profile-level mitigation
 from [SGLang issue #36537](https://github.com/sgl-project/sglang/issues/36537);
 it remains a release candidate only after the native-context and concurrency
 gates pass. `a4-nextn-radix-eager` explicitly keeps the eager strategy for
-comparison and fallback. `a8-nextn-draft-eager` is a non-release diagnostic containment arm:
+comparison only. `a8-nextn-draft-eager` is a non-release diagnostic containment arm:
 it keeps the target decode graph but forces the independent NEXTN draft graph
 through the eager path. The graph policy is profile-owned and exported to the
 container as `Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH` and

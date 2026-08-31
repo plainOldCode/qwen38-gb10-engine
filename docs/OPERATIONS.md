@@ -83,6 +83,8 @@ docker exec -e PYTHONPATH=/opt/q38-engine q38-engine-head \
 python3 evals/release_gate.py --bang artifacts/raw/bang-001-summary.json \
   --lifecycle artifacts/raw/bang-001-lifecycle.json \
   --stream artifacts/raw/stream-smoke.json --tool artifacts/raw/tool-call-smoke.json \
+  --issue artifacts/raw/issue-36537-regression.json \
+  --qsa artifacts/raw/qsa-parity.json --jit artifacts/raw/post-ready-jit-audit.json \
   --warmup artifacts/raw/warmup.json --soak artifacts/raw/native-256k-soak.json \
   --provenance artifacts/raw/<run>/manifest.json \
   --throughput artifacts/raw/throughput-energy.json

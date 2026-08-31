@@ -94,8 +94,10 @@ target verification graphs but exports
 `Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH=1` to contain the currently observed
 NEXTN/draft-graph recurrence. It is a diagnostic arm (`release_candidate` is
 false), not a claim that the generic SGLang graph implementation is fixed.
-`a4-nextn-radix-eager` remains the correctness-first fallback until the
-upstream regression is resolved.
+`a4-nextn-radix-eager` is an eager radix-materialization comparison arm only;
+it is not a production fallback while the #36537 lineage boundary is open.
+For a no-graph service experiment use `a0-oracle` or an exact-qualified
+`a1-nextn-eager` run, and keep the raw-token canary enabled.
 
 Radix reuse and recurrent-state materialization are separate profile
 dimensions. Production profiles pass

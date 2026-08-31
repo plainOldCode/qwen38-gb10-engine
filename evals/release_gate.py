@@ -50,6 +50,9 @@ def main() -> int:
     parser.add_argument("--soak", type=Path)
     parser.add_argument("--stream", type=Path)
     parser.add_argument("--tool", type=Path)
+    parser.add_argument("--issue", type=Path, help="exact public issue-shaped regression artifact")
+    parser.add_argument("--qsa", type=Path, help="optimized QSA numerical parity artifact")
+    parser.add_argument("--jit", type=Path, help="post-ready paired JIT audit artifact")
     parser.add_argument("--warmup", type=Path)
     parser.add_argument("--provenance", type=Path)
     parser.add_argument("--throughput", type=Path)
@@ -63,6 +66,9 @@ def main() -> int:
         soak=_read(args.soak) if args.soak else None,
         stream=_read(args.stream) if args.stream else None,
         tool=_read(args.tool) if args.tool else None,
+        issue=_read(args.issue) if args.issue else None,
+        qsa=_read(args.qsa) if args.qsa else None,
+        jit=_read(args.jit) if args.jit else None,
         warmup=_read(args.warmup) if args.warmup else None,
         provenance=_read(args.provenance) if args.provenance else None,
         required_cycles=args.required_cycles,

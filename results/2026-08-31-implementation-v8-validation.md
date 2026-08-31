@@ -69,12 +69,14 @@ and 1.481/2.814/3.421 tokens/J), and C1 is below the representative Hermes
 40 tok/s requirement. No DeepSeek-beating performance claim is made.
 
 The repository release-gate audit was run against the v8 BANG, stream, tool,
-warmup, provenance, and throughput artifacts. It correctly returned
-`passed=false`: the lifecycle and native-256K soak reports were not supplied,
-and every DeepSeek-relative throughput/energy threshold plus the Hermes C1
-minimum remained unmet. The audit artifact is
-`/tmp/q38-evidence-v10/a5-v8-validation-20260831/release-gate-v8/release-gate.json`
-(SHA-256 `7b8ed75717a09d862552a8b3542af3bdc9dc6bdda16394e24aa6a8d69bbcf3d2`).
+issue, QSA parity, JIT, warmup, provenance, and throughput artifacts. It
+correctly returned `passed=false`: lifecycle and native-256K soak reports were
+not supplied, and every DeepSeek-relative throughput/energy threshold plus the
+Hermes C1 minimum remained unmet. The audit artifact is
+`/tmp/q38-evidence-v10/a5-v8-validation-20260831/release-gate-v8-advanced/release-gate.json`
+(SHA-256 `6a6998efb26c7c10b69ab2183afac0d7c761578290c42777612cb8b086eb24ba`).
+All supplied issue/QSA/JIT checks pass; the failed correctness checks are
+explicitly limited to the absent lifecycle and soak reports.
 
 ## What remains open
 
