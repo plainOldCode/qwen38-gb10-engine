@@ -73,10 +73,10 @@ is never inferred from the 100-cycle result.
 No result is marked as a correctness or DeepSeek-beating pass by this
 control-plane implementation alone.
 
-## 2026-08-31 implementation-v12 control-plane checkpoint
+## 2026-08-31 implementation-v13 control-plane checkpoint
 
-The latest source was rebuilt as `qwen38-gb10-engine:implementation-v12`
-(`sha256:f4f1cf946671342cbd0ff609b0b5538d11b0354487ee12b1c0e9307e41a87c80`)
+The latest source was rebuilt as `qwen38-gb10-engine:implementation-v13`
+(`sha256:3a1d8ec59130061f9bea25515d635deac27bced0d930924b1ef0a1098cf4a663`)
 with a 130-file `/opt/q38-engine` payload. The local and image-build suites
 pass 217 tests with five expected live/CUDA skips. The new capacity boundary exports the
 configured request ceiling separately from the measured effective Mamba/GDN
