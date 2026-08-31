@@ -1,6 +1,7 @@
 # SGLang upstream patch assessment
 
-Date: 2026-08-31  
+Date: 2026-08-31
+
 Scope: Qwen3.8-Flash-Next on 2x DGX Spark/GB10 (SM121), TP2
 
 ## Decision
