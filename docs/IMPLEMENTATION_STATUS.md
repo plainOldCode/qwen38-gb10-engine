@@ -165,6 +165,11 @@ continues to own containment, profile gating, raw-token quarantine,
 provenance, and evidence; the generic SGLang kernel/graph correction belongs
 upstream.
 
+The follow-up decision and requalification order are preserved in
+`results/2026-08-31-upstream-decision.md`. The new M0/M2 verifiers are local
+control-plane work; they do not change the v8 conclusion or convert missing
+native-soak/performance evidence into a release pass.
+
 ## 2026-08-31 KDA v2 QSA overlay and A5 validation
 
 The paired `qwen38-gb10-engine:kda-v2` image adds a hash-checked, idempotent
