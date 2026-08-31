@@ -1281,3 +1281,26 @@ scheduler, finite-logit, or model-kernel changes belong in SGLang, while this
 repository owns the downstream image pin, profile-level graph/radix
 containment, canary/quarantine, and release evidence.  M6 and M7 remain
 open.
+
+## 2026-08-31 target/draft KV isolation
+
+The next A1 isolation held the target side at FP8 E4M3 and compared the
+in-checkpoint NEXTN draft with FP8 versus BF16 draft KV. Both arms used the
+same `kda-v2` image, native 262,144 context, NEXTN 3/1/4, radix disabled,
+target/draft decode graphs disabled, and async CUDA assertions. The all-FP8
+arm failed during SGLang warmup at `NaN detected! draft_forward step 0`,
+followed by the Triton `draft_topk1_postprocess` device-side assert. The
+mixed FP8-target/BF16-draft arm completed the thinking+tools C1→C2→C1 BANG
+3/3 with raw IDs observable, zero ID-0 detections, zero non-finite values,
+and zero request errors; its host-side prompt count was estimate-only, so the
+summary remains `unobservable` rather than a correctness pass. Decode logs
+showed speculative acceptance rates from 0.69 to 0.78.
+
+This is the cleanest current ownership boundary: the target FP8 QSA/KDA path
+is common to both arms, while the failure follows the all-FP8 eager draft
+integration. It is therefore an SGLang speculative-worker/KV/state or
+invoked-kernel candidate, not a parser-created `!!!` event. Q38 owns the
+profile's explicit KV formats, image pin, canary/quarantine, containment, and
+evidence; a temporary BF16-draft diagnostic must not be advertised as the
+FP8 production fix. The reviewed details and log hashes are in
+`results/2026-08-31-a1-kv-isolation.md`.

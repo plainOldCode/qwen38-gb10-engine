@@ -268,3 +268,25 @@ explicit empty-row policy, then run two long thinking/tools prefills through
 C1→C2→C1 compaction with radix reuse and compare against serialized eager
 output. Q38 keeps patch 013 as downstream containment until that generic
 implementation and regression land.
+
+## Target/draft KV-format isolation (2026-08-31)
+
+An A1 cold-start comparison kept target KV at FP8 E4M3 and changed only the
+NEXTN draft KV format. With FP8 draft KV, SGLang warmup failed before
+readiness at `NaN detected! draft_forward step 0`, followed by the Triton
+`draft_topk1_postprocess` device-side assert. With BF16 draft KV, the same
+image and native-context/eager/no-radix settings completed a thinking+tools
+C1→C2→C1 BANG 3/3 with raw IDs, zero ID-0 detections, zero non-finite values,
+and zero request errors. The prompt count was estimate-only, so this remains
+a bounded isolation rather than an M6 pass. The reviewed result is
+`results/2026-08-31-a1-kv-isolation.md`.
+
+The target FP8 path is common to both arms; the evidence consequently narrows
+the active boundary to SGLang's eager NEXTN draft integration, draft KV-format
+handling, or a kernel invoked only by that path. This is not enough to name
+one producer, and it is not evidence that BF16 draft KV is an FP8 fix. The
+upstream regression should run both formats with identical rendered prompts,
+assert finite draft logits before top-k, and then repeat the long
+thinking/tools C1→C2→C1 transition. Q38 should retain the explicit format
+selection, fail-closed canary/quarantine, and diagnostic BF16 arm until the
+generic SGLang correction is reviewed and passes the same matrix.
