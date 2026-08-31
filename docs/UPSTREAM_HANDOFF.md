@@ -41,6 +41,26 @@ all scheduler or recurrent-state failures are fixed.  It is paired with a
 post-digest check and the QSA numerical fixture; an upstream proposal still
 needs the minimal kernel reproducer and the graph grow/shrink regression.
 
+## Issue-thread operational findings
+
+The follow-up comments on #36537 are useful because they separate several
+failure modes that share the same rendered `!` symptom.  PR [#36556](https://github.com/sgl-project/sglang/pull/36556)
+addresses the SM12x sparse-decode resolver/startup route, while the thread's
+DGX-Spark reports still find a distinct speculative/concurrency-sensitive
+failure after that resolver change.  In particular, a client disconnect can
+leave a scheduler request alive after `TokenizerManager` has deleted its local
+state; [#36876](https://github.com/sgl-project/sglang/issues/36876) documents
+the resulting zombie decode and [#36418](https://github.com/sgl-project/sglang/pull/36418)
+tracks the upstream cancellation fix.
+
+Q38 therefore treats disconnect/abort as a state-ownership boundary, not as a
+mere transport test.  The downstream lifecycle patch dispatches an abort
+before dropping pending request state, the adapter drains the owned slot, and
+the lifecycle harness keeps destructive abort/flush controls explicit.  A
+future upstream regression must cover both the public thinking+tools shape and
+a cancelled streaming request through the NEXTN batch-transition window; a
+short successful request is not evidence that either path is fixed.
+
 ## Observed integration defect
 
 In the pinned SGLang source (`python/sglang/srt/model_executor/cuda_graph_buffer_registry.py`, input SHA-256
