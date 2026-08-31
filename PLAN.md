@@ -134,6 +134,16 @@ derivation used by current SGLang main. This is a fail-closed isolation arm for
 SM121 speculative state ownership, not a generic root-cause claim or a speed
 optimization; its native soak and performance gates remain open.
 
+The v7 eight-hour candidate run is now a preserved failure rather than a
+partial pass. It reached 91 cycles (4,141.8368 seconds) before the
+`120k-thinking` workload produced `next_token_logits` NaN on both ranks at
+cycle 90. The raw-token boundary rejected four repeated ID-0 decode runs with
+HTTP 400 before append/cache publication. This survives the earlier v6 50K
+cache-growth failure but proves that patch 015 alone does not close the
+speculative graph/state or numerical recurrence. The failure bundle is
+`/tmp/q38-evidence-v10/a5-v7-soak-failed-20260831/`; a corrected image and a
+fresh native soak are required before M6 can close.
+
 ### 3.3 DeepSeek design lessons to reuse
 
 The local DeepSeek V4 Flash engine established several practices that transfer

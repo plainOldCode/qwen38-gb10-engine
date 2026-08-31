@@ -36,24 +36,31 @@ isolation candidate, not a performance claim.
 
 ## Native soak status
 
-An exact-tokenizer, concurrency-four native-256K mixed soak was started from
+The exact-tokenizer, concurrency-four native-256K mixed soak was started from
 the warmed v7 A5 service with an eight-hour duration. Its manifest reports
-native context 262,144, exact prompt counts, and `prompt_budget_ok=true`. At
-the time of this report it has completed 35 cycles / 140 raw-token responses
-with `errors=0`, `raw_token_zero_detections=0`, and
-`nonfinite_numeric_values=0`; it remains `status=running` until the duration
-gate exits. The live artifact is inside the head container at
-`/tmp/a5-v7-soak-20260831/native-256k-soak-progress.json`.
+native context 262,144, exact prompt counts, and `prompt_budget_ok=true`. It
+failed closed after 91 cycles / 360 raw-token responses and 4 request errors
+at 4,141.8368 seconds. The first failure was cycle 90, workload
+`120k-thinking`, request index 1. Both ranks logged a sampler
+`next_token_logits` NaN; the four affected decode results were then rejected
+by the raw-token canary before append/cache publication with HTTP 400. The
+raw-token evidence is therefore `raw_token_zero_detections=0` and
+`nonfinite_numeric_values=0` in the returned responses, but those are
+containment postconditions, not a correctness pass.
 
-This is not an M6 pass while running. If it exits with an error, preserve the
-progress, manifest, and both-rank logs before restarting. The v6 comparator
-failed after 16 cycles at `50k-cache-growth` with sampler NaN and HTTP 400;
-v7 has passed that boundary so far.
+The failure bundle (copied before any restart) is
+`/tmp/q38-evidence-v10/a5-v7-soak-failed-20260831/`. Its progress and summary
+are `status=fail`, `stop_reason=request-error`, `cycles=91`, and the first
+failure records the repeated raw IDs at decode positions `[0, 1, 2, 3]`.
+The v6 comparator failed after 16 cycles at `50k-cache-growth`; v7 survives
+that earlier boundary but does not close the later 120K-thinking recurrence.
 
 ## Open gates
 
-M6 still requires the completed eight-hour soak, full destructive recovery
-authorization/evidence, and the complete optimized QSA/reference matrix. M7
-requires a correctness-passing A5 performance run that strictly exceeds the
-DeepSeek C1/C4/C6 throughput and tokens/J references at fixed 2000 MHz; no v7
+M6 still requires a new corrected eight-hour soak, full destructive recovery
+authorization/evidence, and the complete optimized QSA/reference matrix. The
+v7 pure-Torch commit-index isolation is not sufficient: the remaining fault
+is still in the SGLang speculative graph/state or numerical path. M7 requires
+a correctness-passing A5 performance run that strictly exceeds the DeepSeek
+C1/C4/C6 throughput and tokens/J references at fixed 2000 MHz; no v7
 performance claim is made here.

@@ -353,12 +353,15 @@ derivation instead.
 
 Patch `015-q38-safe-mamba-commit-indices` applies that narrow isolation to the
 downstream image. The v7 A5 candidate passed the exact 100-cycle
-C1→C2→C1 BANG with rendered token counts and also passed the former v6 failure
-boundary through the first 35+ native mixed cycles; this is evidence for the
-candidate, not proof of a generic fix until the full soak and an upstream
-regression pass. The patch deliberately trades a potentially faster fused
-index calculation for deterministic request-slot/state ownership while the
-SM121 implementation is reviewed.
+C1→C2→C1 BANG and survived the former v6 failure boundary, but its native
+mixed soak later failed at cycle 90/91 during `120k-thinking`: both ranks
+logged sampler `next_token_logits` NaN and the canary rejected four repeated
+ID-0 decode runs. The preserved failure bundle is
+`/tmp/q38-evidence-v10/a5-v7-soak-failed-20260831/`. This demonstrates that
+the fused-index path is not the only remaining trigger; it is evidence for a
+useful isolation arm, not a generic fix. The patch deliberately trades a
+potentially faster fused index calculation for deterministic request-slot/state
+ownership while the SM121 implementation is reviewed.
 
 An upstream regression should compare the fused and Torch implementations on
 CUDA with identical `accept_index`, `accept_lens`, `seq_lens`, and tracking

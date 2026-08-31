@@ -111,9 +111,15 @@ The fresh v7 A5 service passed the exact #36537 thinking+tools and
 non-thinking controls, paired mode warmup, and four-shape post-ready JIT audit.
 The exact BANG-001 (132K cached/165K fresh, C1→C2→C1) passed 100/100 cycles
 with exact rendered counts, raw IDs observable, `detections=0`, and
-`nonfinite_numeric_values=0`. The fresh native-256K mixed soak is still
-running; M6 and M7 remain open until that gate and the DeepSeek-relative
-performance/energy thresholds pass.
+`nonfinite_numeric_values=0`. Its native-256K mixed soak then failed closed at
+cycle 91 (4,141.8368 seconds): both ranks logged a sampler
+`next_token_logits` NaN during the `120k-thinking` workload, and the four
+affected decode responses were rejected by the raw-token canary as repeated
+ID-0 runs before append/cache publication. The preserved failure bundle is
+`/tmp/q38-evidence-v10/a5-v7-soak-failed-20260831/`. This is a later
+speculative graph/state or numerical recurrence, not evidence that patch 015
+closed the generic bug. M6 and M7 remain open until a corrected native soak and
+the DeepSeek-relative performance/energy thresholds pass.
 
 ## 2026-08-31 KDA v2 QSA overlay and A5 validation
 
