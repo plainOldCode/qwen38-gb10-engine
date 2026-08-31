@@ -57,7 +57,7 @@ automation slice described by M0–M5:
 * `evals/graph_equivalence.py` provides the offline M2 eager-versus-graph
   verifier for raw-token equality, finite tensor/reference checks, exact
   integer metadata, and C1/C2/C4/effective-max grow/shrink transitions;
-* `q38-engine serve --profile ... --direct` builds all A0–A7 two-node argv
+* `q38-engine serve --profile ... --direct` builds all A0–A8 two-node argv
   variants, preflights model/image/NCCL/paired image identity/clock/MTU state,
   keeps API keys out of generated SSH/Docker argv, and the compatibility
   wrapper refuses legacy mappings that cannot express their isolation.
