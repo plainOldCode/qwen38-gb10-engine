@@ -187,6 +187,59 @@ long-context thinking/tools BANG loop should then remain finite with radix
 reuse enabled; a raw-token canary is useful integration evidence but is not a
 substitute for the slot-level test.
 
+## Cold-start async-assert boundary (2026-08-31)
+
+The fresh-start A5 eight-hour attempt was deliberately run with
+`SGLANG_ENABLE_ASYNC_ASSERT=1` and graph-replay logging enabled.  The image and
+paired runtime were unchanged: `kda-v2`, FP8 E4M3 target/draft KV, NEXTN 3/1/4,
+`prefill_max_requests=1`, native context 262,144, 2,000 MHz, CX7 MTU 9000, and
+runtime NCCL 2.30.7.  The first cold 259,980-token thinking+tools request did
+not reach a parser or Telegram response.  Rank 1 logged:
+
+```
+Decode graph replay: worker=target key_size=1 (bs) mode=TARGET_VERIFY raw_bs=1
+Assertion `NaN detected! draft_extend_for_decode (cuda_graph=True)` failed.
+torch.AcceleratorError: CUDA error: device-side assert triggered
+```
+
+The Python traceback reported `compute_spec_mrope_positions()` only after the
+device assert had been queued, so that frame is an asynchronous observation,
+not proof that MRoPE is the producer.  The head health endpoint became 503 and
+the request was fail-closed before generated IDs were appended.  The preserved
+rank logs and timestamps are in
+`/tmp/q38-evidence-v7/a5-async-cold-c1/` (the earlier 8-hour canary bundle is
+`/tmp/q38-evidence-v7/a5-kda-v2-soak8h-failed/`).
+
+This boundary assigns ownership clearly:
+
+* The generic correction belongs upstream in SGLang: the draft-extend/target-
+  verify graph path must carry request/state epochs and exact token-row
+  metadata, reject stale graph state, and keep logits finite across a cold
+  native-context prefill.  The upstream change needs a small graph-vs-eager
+  regression plus the long thinking/tools C1→C2→C1 integration case.
+* This Q38 repository owns the downstream image pin, patch queue, profile
+  switches (`Q38_DISABLE_*_CUDA_GRAPH`), raw-token canary/quarantine,
+  fail-closed admission, and evidence/release gates.  A temporary downstream
+  containment patch may remain here, but it is not called a generic SGLang fix
+  until the source-level fixture and upstream review pass.
+* A setting that is deployment policy rather than an engine invariant (for
+  example the 2,000 MHz cap, MTU/NCCL preflight, or serialized prefill
+  admission) remains a Q38 profile/operations change.
+
+The async-assert result therefore strengthens the SGLang handoff; it does not
+promote A5 or convert the canary's HTTP 400 containment into a correctness
+pass.
+
+The independent A8 isolation was also captured with async assertions.  It
+kept the target-verify graph but forced the draft-decode graph eager and
+disabled radix reuse.  SGLang's own startup warmup nevertheless raised
+`NaN detected! draft_forward step 0`; the following Triton
+`draft_topk1_postprocess` launch surfaced the device-side assert.  This means
+disabling only draft CUDA-Graph replay is not a sufficient generic fix.  The
+upstream reproducer should therefore include eager draft execution as well as
+graph replay, and compare both against A0 (no speculation) before attributing
+the producer to a particular QSA/GDN kernel.
+
 ## QSA prefill zero-normalizer candidate (patch 013, 2026-08-31)
 
 Inspection of the pinned `qsa/sparse_attn.py` found that both the dense

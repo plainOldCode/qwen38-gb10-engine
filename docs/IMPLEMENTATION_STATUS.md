@@ -103,6 +103,29 @@ audit and approved destructive recovery evidence.  M7 remains open pending a
 passing production all-graph A5 performance run that exceeds every DeepSeek
 throughput and tokens/J threshold.
 
+For producer attribution, a follow-up A5 cold-start run enabled
+`SGLANG_ENABLE_ASYNC_ASSERT=1` and graph-key logging.  Rank 1 reported
+`Decode graph replay: worker=target key_size=1 mode=TARGET_VERIFY` followed by
+`NaN detected! draft_extend_for_decode (cuda_graph=True)` and a CUDA
+device-side assert.  The later `compute_spec_mrope_positions` traceback is an
+asynchronous surfacing point, not a proven producer.  The worker stopped and
+head health stayed 503 before any generated IDs were appended.  This makes the
+remaining defect an SGLang speculative graph/state/finite-logit issue, while
+the Q38 repository remains the owner of the image pin, profile isolation,
+canary/quarantine, and release evidence.  The generic correction should be
+upstreamed to SGLang; Q38 keeps any temporary containment until the upstream
+regression matrix passes.  Full ownership notes and preserved hashes are in
+`docs/UPSTREAM_HANDOFF.md` and `results/2026-08-31-kda-v2-validation.md`.
+
+The A8 isolation (target verify graph on, draft-decode graph forced eager,
+radix disabled) also failed in SGLang's startup warmup before any external
+request: rank 1 raised `NaN detected! draft_forward step 0` and then the
+Triton `draft_topk1_postprocess` path surfaced a CUDA device-side assert.
+Thus disabling draft graph replay alone is not a sufficient fix; A0 is the
+finite oracle and NEXTN's eager draft integration remains the active upstream
+candidate.  The A8 logs are retained under
+`/tmp/q38-evidence-v7/a8-draft-eager-cold/`.
+
 ## 2026-08-29/30 live isolation update
 
 The two repository-owned containers were explicitly stopped and replaced on
@@ -1236,3 +1259,25 @@ The reviewed summary and raw bundle are
 own admission bounds, fail-closed canary/quarantine, profile containment, and
 evidence; the generic state/epoch, scheduler, graph replay, or QSA semantic
 fix belongs upstream in SGLang. M6 and M7 remain open.
+
+## 2026-08-31 A1 eager NEXTN boundary
+
+The A1 diagnostic was launched from the immutable KDA-v2 image with native
+262,144 context, FP8 target/draft KV, speculation enabled, radix reuse
+disabled, both target and draft decode CUDA Graphs disabled, and
+`SGLANG_ENABLE_ASYNC_ASSERT=1`.  Both ranks completed model loading, but the
+default SGLang warmup failed before an external request: the async assertion
+reported `NaN detected! draft_forward step 0` in
+`EAGLEWorkerV2.draft_forward`, and the subsequent Triton
+`draft_topk1_postprocess` call raised a CUDA device-side assert.  This rules
+out CUDA-Graph replay as the sole trigger; it does not by itself identify the
+QSA/GDN producer.
+
+The preserved logs are `/tmp/q38-evidence-v7/a1-nextn-eager-cold/` (head
+SHA-256 `b57aa37dbec9fc3f2b531797504a153d6a13fa4f3c62de8ec1c7ef874d5a4db6`,
+worker SHA-256 `58511b586a8e4f4b004d82a0b4fc78e39f72f21e371eaf3d61ae49957d22d818`).
+The result strengthens the upstream handoff: generic speculative state,
+scheduler, finite-logit, or model-kernel changes belong in SGLang, while this
+repository owns the downstream image pin, profile-level graph/radix
+containment, canary/quarantine, and release evidence.  M6 and M7 remain
+open.

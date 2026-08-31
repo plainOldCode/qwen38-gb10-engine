@@ -70,6 +70,63 @@ log SHA-256 `e2c5838223f734c876bcb0799204b1605baed773b3a8a0667e9b91da1abf2fae`,
 worker log SHA-256
 `94e47343912a2fee59523c4189b5278c7b6e863032a505b7ddea5c88ad6165`).
 
+To identify the producer without hiding it behind the canary, the same A5
+launch was repeated with `SGLANG_ENABLE_ASYNC_ASSERT=1` and
+`SGLANG_LOG_DECODE_GRAPH_KEY=1`.  Rank 1 reached the first target-verify
+replay at `key_size=1` and then raised
+`NaN detected! draft_extend_for_decode (cuda_graph=True)`; the next Python
+frame (`compute_spec_mrope_positions`) was only where the asynchronous CUDA
+assert surfaced.  The worker exited with a device-side assert and head
+`/health` remained 503.  No generated IDs were appended.  This cold-start
+diagnostic is preserved in `/tmp/q38-evidence-v7/a5-async-cold-c1/` (worker
+log SHA-256
+`7c9f0c0c143bf657e35b5d7a16ed212c96b17a40adedb237ca63e9ae283b9294`, head
+log SHA-256
+`4c01d02c4dd37b84a0d0fcca8822ef80a576c6968b7281105f02b20e31e9cde2`).
+
+The ownership boundary is consequently explicit: a generic fix for the
+draft-extend/target-verify graph, state epoch, and finite-logit contract is an
+SGLang engine change.  This repository owns the immutable downstream image,
+profile toggles, temporary containment, raw-token quarantine, and evidence
+gates until that upstream change is released and passes the same matrix.  A
+deployment policy such as the 2,000 MHz cap, MTU/NCCL preflight, or serialized
+prefill admission remains a Q38 profile/operations change.
+
+As a second isolation arm, A8 kept the target-verify graph but forced the
+independent NEXTN draft-decode graph eager (`Q38_DISABLE_DRAFT_DECODE_CUDA_GRAPH=1`)
+with radix reuse disabled.  The worker still failed during SGLang's startup
+warmup, before an external request, at
+`NaN detected! draft_forward step 0`; the next call was the Triton
+`draft_topk1_postprocess` kernel and the worker terminated with a CUDA
+device-side assert.  The paired logs are preserved under
+`/tmp/q38-evidence-v7/a8-draft-eager-cold/` (head
+`b285a1d390cb60e5cffff063a382d70f6f1b840206651bc5aa7a972b913cc2bf`, worker
+`7a5ea06a1d2d7e12d51fddc8911ddd3c66b84603aea8e1660eec25fdaa1c89df`).  This
+rules out “draft CUDA Graph replay alone” as a sufficient explanation, but it
+does not yet distinguish the eager speculative SGLang path from a QSA/GDN
+numerical producer.  A0 is the next control arm.
+
+The follow-up A1 arm made the eager boundary explicit: target and draft decode
+CUDA Graphs were both disabled, radix reuse was disabled, and the same FP8
+KV/native-262K image was started with `SGLANG_ENABLE_ASYNC_ASSERT=1`.  After
+both ranks loaded the model and SGLang's default warmup began, rank 0 and rank
+1 both raised `NaN detected! draft_forward step 0` in
+`sglang.srt.speculative.eagle_worker_v2.EAGLEWorkerV2`, followed by the
+Triton `draft_topk1_postprocess` device-side assert.  The service never became
+healthy for an external request.  This further localizes the failure to the
+eager speculative Qwen/SGLang integration (or a kernel it invokes), rather
+than CUDA-Graph replay alone; it still is not sufficient to name QSA/GDN as
+the producer.  The complete cold-start logs and hashes are under
+`/tmp/q38-evidence-v7/a1-nextn-eager-cold/`:
+
+* head log: `b57aa37dbec9fc3f2b531797504a153d6a13fa4f3c62de8ec1c7ef874d5a4db6`;
+* worker log: `58511b586a8e4f4b004d82a0b4fc78e39f72f21e371eaf3d61ae49957d22d818`.
+
+The ownership split is unchanged and now applies to the eager boundary as
+well: the generic `EAGLEWorkerV2`/NEXTN state, scheduler, finite-logit, or
+model-kernel correction belongs upstream in SGLang; Q38 retains the pinned
+image, profile toggles, fail-closed canary/quarantine, and evidence gates.
+
 ## Graph boundary and performance evidence
 
 The first paired A5 throughput run used the production all-graph policy and
