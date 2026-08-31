@@ -26,7 +26,15 @@ The other gates are intentionally separate:
 * `stream_smoke.py` checks SSE framing, `reasoning_content`, `finish_reason`,
   and usage (streaming responses cannot carry SGLang raw token IDs).
 * `tool_call_smoke.py` requires the exact deterministic function name and JSON
-  arguments while retaining the non-stream raw-token boundary.
+  arguments while retaining the non-stream raw-token boundary. It sends
+  `reasoning_effort=low` by default to mirror the public SGLang
+  [#36537](https://github.com/sgl-project/sglang/issues/36537) thinking+tools
+  reproducer; pass an empty value when a provider does not implement that
+  optional field.
+* `issue_36537_regression.py` runs that public thinking+tools shape together
+  with a non-thinking control and fails closed on a repeated raw token-ID-0
+  run. The server profile must select `qwen3_coder`; the client records that
+  parser contract but never treats detokenized `!!!!` text as proof.
 * `lifecycle_matrix.py` lists and exercises disconnect, abort/retract, cache
   recovery, compaction, and page/tracking-boundary cases. Destructive controls
   require `--allow-destructive`.

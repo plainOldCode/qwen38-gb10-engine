@@ -254,6 +254,11 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH": os.environ.get(
             "Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH", "0"
         ),
+        # The KDA-derived SM121 QSA route is the production path. Preserve an
+        # explicit paired-rank escape hatch for source-level forensics so a
+        # fallback comparison cannot accidentally run with only one rank on
+        # the optimized route. This is never enabled by a release profile.
+        "Q38_DISABLE_KDA_QSA": os.environ.get("Q38_DISABLE_KDA_QSA", "0"),
     }
 
 

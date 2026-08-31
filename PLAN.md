@@ -394,6 +394,13 @@ clock, NCCL, and scheduling fixed unless that factor is the named variable.
 Variants cover normal completion, disconnect, abort, retract, immediate retry,
 cache eviction, C4-to-C1, effective-max-to-C1, and tracking/page boundaries.
 
+The public SGLang thinking-plus-tools boundary is also available as the
+standalone `evals/issue_36537_regression.py` fixture. It sends the reported
+`reasoning_effort=low` request shape, checks raw IDs before parser processing,
+and runs a non-thinking control by default. The server profile must expose the
+`qwen3_coder` parser; the fixture records that contract but never treats
+detokenized `!!!!` text as a substitute for raw-token evidence.
+
 ### 9.2 Required workload matrix
 
 - thinking with no tools and thinking with deterministic tools;

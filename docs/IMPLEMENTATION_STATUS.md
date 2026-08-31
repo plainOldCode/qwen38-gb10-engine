@@ -1304,3 +1304,22 @@ profile's explicit KV formats, image pin, canary/quarantine, containment, and
 evidence; a temporary BF16-draft diagnostic must not be advertised as the
 FP8 production fix. The reviewed details and log hashes are in
 `results/2026-08-31-a1-kv-isolation.md`.
+
+## 2026-08-31 KDA-QSA route isolation
+
+The direct launcher now propagates the diagnostic-only `Q38_DISABLE_KDA_QSA`
+switch to both ranks. A paired A1 run with the switch set to `1` held the
+all-FP8 target/draft KV, native 262,144 context, NEXTN 3/1/4, eager decode,
+radix reuse off, and async CUDA assertions constant. Unlike the KDA-enabled
+all-FP8 run, which failed during warmup at `draft_forward step 0` with NaN and
+a Triton top-k device-side assert, the original-QSA route reached readiness.
+The #36537-shaped thinking/tool request passed with exact structured output,
+observable raw IDs, no repeated ID-0 run, no non-finite values, and exact
+53-token provider parity. The short BANG request also had zero detections but
+used estimate-only prompt counts and is therefore `unobservable`.
+
+This is a strong route-classification result, not a kernel root-cause proof.
+The optimized KDA path or a boundary reached only by it remains the leading
+candidate; the next upstream regression must capture draft KV casts, draft
+logits, and QSA output for both routes. The detailed report is
+`results/2026-08-31-kda-off-a1.md`; M6 and M7 remain open.

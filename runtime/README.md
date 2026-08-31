@@ -36,6 +36,12 @@ the target/draft worker, graph capture key, forward mode, and raw batch size at
 each replay. Keep it disabled for ordinary serving and feed the preserved logs
 to `scripts/graph_audit.py` together with the first NaN/canary timestamp.
 
+The KDA-derived SM121 packed QSA route is also explicit in both rank command
+lines. Set `Q38_DISABLE_KDA_QSA=1` only for a paired forensic fallback against
+the pinned original QSA route; the value is propagated to head and worker and
+is not a release-profile override. A fallback result is diagnostic evidence,
+not proof that the KDA route is the source of a token-ID-0 or non-finite event.
+
 If the two nodes were built independently, Docker image IDs can differ even
 when the Q38 source payload is identical. The strict default still rejects
 that case. A controlled diagnostic may pass

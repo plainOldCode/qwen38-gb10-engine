@@ -22,6 +22,7 @@ from evals.bang_loop_repro import _completion_tokens, _extract_token_ids, _respo
 
 
 TOOL_NAME = "lookup_release_note"
+DEFAULT_REASONING_EFFORT = os.environ.get("Q38_REASONING_EFFORT", "low")
 
 
 def validate_tool_response(payload: dict[str, Any]) -> dict[str, Any]:
@@ -52,7 +53,14 @@ def validate_tool_response(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int) -> dict[str, Any]:
+def run(
+    base_url: str,
+    model: str,
+    *,
+    api_key: str | None,
+    max_tokens: int,
+    reasoning_effort: str | None = DEFAULT_REASONING_EFFORT,
+) -> dict[str, Any]:
     body = {
         "model": model,
         "messages": [{"role": "user", "content": "Call lookup_release_note for component qwen38."}],
@@ -84,6 +92,12 @@ def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int) -> d
         "return_token_ids": True,
         "return_meta_info": True,
     }
+    # Issue #36537's public reproducer includes the low reasoning-effort
+    # branch. Keep it explicit in the deterministic smoke while allowing an
+    # operator to omit it for a provider that does not implement the optional
+    # OpenAI-compatible field.
+    if reasoning_effort:
+        body["reasoning_effort"] = reasoning_effort
     request = urllib.request.Request(
         base_url.rstrip("/") + "/chat/completions",
         data=json.dumps(body).encode("utf-8"),
@@ -109,6 +123,7 @@ def run(base_url: str, model: str, *, api_key: str | None, max_tokens: int) -> d
         "nonfinite_numeric_values": nonfinite_numeric_values,
         "completion_tokens": completion_tokens,
         "token_count_exact": _response_token_count_exact({"token_ids": token_ids, "completion_tokens": completion_tokens}),
+        "reasoning_effort": reasoning_effort,
     })
     result["status"] = "pass" if result["exact_expected_call"] and token_ids and not observation.corrupted and nonfinite_numeric_values == 0 and result["token_count_exact"] else "fail"
     return result
@@ -123,14 +138,25 @@ def main() -> int:
     # (leaving an empty argument string) even when the engine is healthy.
     parser.add_argument("--max-tokens", type=int, default=256)
     parser.add_argument("--api-key", default=None)
+    parser.add_argument(
+        "--reasoning-effort",
+        default=DEFAULT_REASONING_EFFORT,
+        help="Optional OpenAI-compatible reasoning effort (default: low; empty disables it)",
+    )
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     if not args.execute:
-        print(json.dumps({"mode": "dry-run", "model": args.model, "tool": TOOL_NAME, "raw_token_ids": True}, indent=2, sort_keys=True))
+        print(json.dumps({"mode": "dry-run", "model": args.model, "tool": TOOL_NAME, "raw_token_ids": True, "reasoning_effort": args.reasoning_effort or None}, indent=2, sort_keys=True))
         return 0
     try:
-        result = run(args.base_url, args.model, api_key=args.api_key or os.environ.get("Q38_API_KEY"), max_tokens=args.max_tokens)
+        result = run(
+            args.base_url,
+            args.model,
+            api_key=args.api_key or os.environ.get("Q38_API_KEY"),
+            max_tokens=args.max_tokens,
+            reasoning_effort=args.reasoning_effort or None,
+        )
     except (OSError, urllib.error.URLError, urllib.error.HTTPError, ValueError, json.JSONDecodeError) as exc:
         print(f"tool call smoke failed: {exc}", file=sys.stderr)
         return 2

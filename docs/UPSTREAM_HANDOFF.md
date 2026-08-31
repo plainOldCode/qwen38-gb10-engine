@@ -12,6 +12,13 @@ SM121 path.  That report is useful provenance, but it is not by itself proof
 that every Q38 `!!!!!!` event has the same cause:
 <https://github.com/sgl-project/sglang/issues/36537>.
 
+The deterministic tool smoke now carries the report's optional
+`reasoning_effort=low` field and records it in its artifact.  Raw token IDs
+remain the first boundary; the parser is not allowed to turn an unobservable
+wire response into a correctness pass.  A paired `Q38_DISABLE_KDA_QSA=1`
+launch is available only to classify the optimized-versus-original QSA route,
+and is deliberately absent from release profiles.
+
 Mia's recipe discussion distinguishes the unsafe SM121 TRT-LLM sparse-decode
 route from the packed Triton route selected by SGLang #36806/#36845; it also
 records that the TRT-LLM backport was intentionally not used on GB10/SM121:
