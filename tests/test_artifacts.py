@@ -30,6 +30,37 @@ class ArtifactTests(unittest.TestCase):
         paths = nonfinite_paths({"usage": {"completion_tokens": float("nan")}, "logits": [float("inf")]})
         self.assertEqual(paths, ["usage.completion_tokens", "logits[0]"])
 
+    def test_capacity_report_is_a_paired_artifact(self):
+        from scripts.collect_artifacts import main
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            head = root / "head.log"
+            worker = root / "worker.log"
+            text = (
+                "ServerArgs(max_running_requests=28)\n"
+                "max_running_requests is capped to 8 by the mamba state cache "
+                "(max_mamba_cache_size=32, 4 state slots per request)\n"
+            )
+            head.write_text(text, encoding="utf-8")
+            worker.write_text(text, encoding="utf-8")
+            output = root / "out"
+            import sys
+            old_argv = sys.argv
+            try:
+                sys.argv = [
+                    "collect_artifacts.py",
+                    "--output-dir", str(output),
+                    "--head-log", str(head),
+                    "--worker-log", str(worker),
+                ]
+                self.assertEqual(main(), 0)
+            finally:
+                sys.argv = old_argv
+            manifests = list(output.glob("*/manifest.json"))
+            self.assertEqual(len(manifests), 1)
+            payload = json.loads(manifests[0].read_text(encoding="utf-8"))
+            self.assertEqual(payload["capacity"]["status"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import unittest
 
 from engine.q38_gb10.errors import StateError
@@ -85,6 +86,26 @@ class RuntimeHookTests(unittest.TestCase):
         profile = load_profile("a5-production-fp8")
         hook = Q38RuntimeHook.from_profile(profile, state_capacity=3)
         self.assertEqual(hook.runtime.state.capacity, 3)
+
+    def test_environment_effective_capacity_bounds_coordinator(self):
+        old = {
+            key: os.environ.get(key)
+            for key in ("Q38_STATE_SLOT_CAPACITY", "Q38_MAX_RUNNING_REQUESTS", "Q38_EFFECTIVE_STATE_SLOT_CAPACITY")
+        }
+        try:
+            os.environ["Q38_STATE_SLOT_CAPACITY"] = "28"
+            os.environ["Q38_MAX_RUNNING_REQUESTS"] = "28"
+            os.environ["Q38_EFFECTIVE_STATE_SLOT_CAPACITY"] = "8"
+            hook = Q38RuntimeHook.from_environment(profile=load_profile("a5-production-fp8"))
+            self.assertEqual(hook.runtime.state.capacity, 8)
+            self.assertEqual(hook.runtime.snapshot()["capacity"]["effective_state_slot_capacity"], 8.0)
+            self.assertTrue(hook.runtime.snapshot()["capacity"]["observed"])
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
     def test_zero_speculative_acceptance_returns_to_active_target_state(self):
         hook = Q38RuntimeHook(HookConfig(profile="test", state_capacity=1))

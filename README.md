@@ -28,6 +28,7 @@ PYTHONPATH=. python3 evals/throughput_energy.py --concurrency 1,2,4,6 --worker-s
 python3 evals/stream_smoke.py
 python3 evals/tool_call_smoke.py
 python3 evals/soak.py
+python3 evals/capacity.py --head-log /path/to/head.log --worker-log /path/to/worker.log
 python3 evals/restart_stability.py --head-before before-head.json --head-after after-head.json \
   --worker-before before-worker.json --worker-after after-worker.json
 python3 evals/graph_equivalence.py --pair eager-a0.json:graph-a2.json \
@@ -84,6 +85,13 @@ path that the profile disables.
 Performance execution requires the paired clock/MTU preflight and sums GPU
 rail power from both nodes; pass `--skip-hardware-preflight` only for a
 documented diagnostic experiment.
+
+Performance evidence carries two separate capacity values: the configured
+`max_running_requests` ceiling and the measured effective Mamba/GDN state-slot
+capacity. Use `evals/capacity.py` on both rank startup logs, then pass its
+`capacity.json` to `evals/throughput_energy.py --capacity-report`. A configured
+ceiling alone never makes C6 evidence valid; the release gate requires a
+paired, observed effective capacity of at least six slots.
 
 M0 restart evidence is a verifier, not an automated restart command. Capture
 the same deterministic request before and after a deliberately clean operator

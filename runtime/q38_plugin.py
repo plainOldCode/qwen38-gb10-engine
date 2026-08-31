@@ -27,6 +27,10 @@ class HookConfig:
 
     profile: str = "a5-production-fp8"
     state_capacity: int = 28
+    configured_request_ceiling: int | None = None
+    effective_state_slot_capacity: int | None = None
+    capacity_source: str = "control-plane"
+    capacity_observed: bool = False
     zero_token_id: int = 0
     zero_run_threshold: int = 3
 
@@ -46,6 +50,10 @@ class Q38RuntimeHook:
             raise ValueError("state_capacity must be positive")
         self.runtime = runtime or EngineRuntime(
             state_capacity=self.config.state_capacity,
+            configured_request_ceiling=self.config.configured_request_ceiling,
+            effective_state_slot_capacity=self.config.effective_state_slot_capacity,
+            capacity_source=self.config.capacity_source,
+            capacity_observed=self.config.capacity_observed,
             zero_token_id=self.config.zero_token_id,
             zero_run_threshold=self.config.zero_run_threshold,
         )
@@ -53,19 +61,40 @@ class Q38RuntimeHook:
     @classmethod
     def from_profile(cls, profile: EngineProfile, *, state_capacity: int | None = None) -> "Q38RuntimeHook":
         capacity = state_capacity if state_capacity is not None else profile.effective_state_slot_capacity
-        return cls(HookConfig(profile=profile.name, state_capacity=capacity))
+        return cls(
+            HookConfig(
+                profile=profile.name,
+                state_capacity=capacity,
+                configured_request_ceiling=profile.max_running_requests,
+                effective_state_slot_capacity=capacity,
+                capacity_source="profile-configured",
+            )
+        )
 
     @classmethod
     def from_environment(cls, *, profile: EngineProfile | None = None) -> "Q38RuntimeHook":
         selected = profile or load_profile(os.environ.get("Q38_PROFILE", "a5-production-fp8"))
         raw_capacity = os.environ.get("Q38_STATE_SLOT_CAPACITY")
         capacity = int(raw_capacity) if raw_capacity else selected.effective_state_slot_capacity
+        raw_configured = os.environ.get("Q38_MAX_RUNNING_REQUESTS")
+        configured = int(raw_configured) if raw_configured else selected.max_running_requests
+        raw_effective = os.environ.get("Q38_EFFECTIVE_STATE_SLOT_CAPACITY")
+        effective = int(raw_effective) if raw_effective else selected.effective_state_slot_capacity
+        if raw_effective and effective > 0:
+            # A measured provider pool is also the upper bound for the
+            # request/state coordinator.  Otherwise the hook could admit more
+            # persistent lineages than SGLang's Mamba allocator can back.
+            capacity = min(max(capacity, 1), effective)
         zero_token_id = int(os.environ.get("Q38_ZERO_TOKEN_ID", "0"))
         zero_run_threshold = int(os.environ.get("Q38_ZERO_RUN_THRESHOLD", "3"))
         return cls(
             HookConfig(
                 profile=selected.name,
                 state_capacity=capacity,
+                configured_request_ceiling=configured,
+                effective_state_slot_capacity=effective,
+                capacity_source="environment" if raw_effective else "profile-configured",
+                capacity_observed=bool(raw_effective),
                 zero_token_id=zero_token_id,
                 zero_run_threshold=zero_run_threshold,
             )
@@ -218,6 +247,21 @@ class Q38RuntimeHook:
 
     def gpu_event(self, **values: Any) -> None:
         self.runtime.record_gpu_sample(**values)
+
+    def capacity_event(
+        self,
+        *,
+        configured_request_ceiling: int,
+        effective_state_slot_capacity: int,
+        source: str = "provider-startup",
+    ) -> None:
+        """Publish paired-provider capacity evidence at the adapter boundary."""
+
+        self.runtime.record_capacity(
+            configured_request_ceiling=configured_request_ceiling,
+            effective_state_slot_capacity=effective_state_slot_capacity,
+            source=source,
+        )
 
     def snapshot(self) -> dict[str, Any]:
         return self.runtime.snapshot()

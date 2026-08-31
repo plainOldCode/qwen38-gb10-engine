@@ -363,6 +363,23 @@ def main() -> int:
     parser.add_argument("--output-tokens", type=int, default=128)
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH") or os.environ.get("Q38_WORKER_SSH"), help="SSH target for the second Spark GPU telemetry")
+    parser.add_argument(
+        "--capacity-report",
+        type=Path,
+        help="paired capacity.json produced by evals/capacity.py (required for a release claim)",
+    )
+    parser.add_argument(
+        "--configured-request-ceiling",
+        type=int,
+        default=None,
+        help="configured max-running-requests value when no paired report is supplied",
+    )
+    parser.add_argument(
+        "--effective-state-capacity",
+        type=int,
+        default=None,
+        help="measured effective Mamba/GDN state slots when no paired report is supplied",
+    )
     parser.add_argument("--skip-hardware-preflight", action="store_true", help="diagnostic only: skip paired clock/MTU checks")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
@@ -385,9 +402,39 @@ def main() -> int:
         "worker_ssh": args.worker_ssh,
         "power_scope": "head+worker" if args.worker_ssh else "head-only",
         "hardware_preflight_required": not args.skip_hardware_preflight,
+        "capacity_evidence_required": True,
     }
+    capacity: dict[str, Any] = {
+        "status": "unverified",
+        "configured_request_ceiling": args.configured_request_ceiling,
+        "effective_state_slot_capacity": args.effective_state_capacity,
+        "observed": args.effective_state_capacity is not None,
+        "source": "cli",
+    }
+    if args.capacity_report:
+        try:
+            loaded = json.loads(args.capacity_report.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("payload"), dict):
+                loaded = loaded["payload"]
+            if isinstance(loaded, dict):
+                capacity = dict(loaded)
+                capacity.setdefault("source", f"artifact:{args.capacity_report}")
+        except (OSError, json.JSONDecodeError) as exc:
+            capacity = {"source": f"artifact:{args.capacity_report}", "error": str(exc), "observed": False}
+    # A direct launch exports the configured ceiling in the environment.  Do
+    # not use it as an effective-capacity claim; only an explicit measured
+    # value or a paired log report may set ``observed``.
+    if capacity.get("configured_request_ceiling") is None:
+        raw_configured = os.environ.get("Q38_MAX_RUNNING_REQUESTS")
+        if raw_configured:
+            try:
+                capacity["configured_request_ceiling"] = int(raw_configured)
+            except ValueError:
+                pass
+    capacity.setdefault("observed", capacity.get("effective_state_slot_capacity") is not None)
+    protocol["capacity_source"] = capacity.get("source")
     if not args.execute:
-        print(json.dumps({"mode": "dry-run", "protocol": protocol}, indent=2, sort_keys=True))
+        print(json.dumps({"mode": "dry-run", "protocol": protocol, "capacity": capacity}, indent=2, sort_keys=True))
         return 0
     rows: list[Trial] = []
     metric_deltas: list[dict[str, float]] = []
@@ -401,7 +448,7 @@ def main() -> int:
     if not args.skip_hardware_preflight:
         hardware_preflight = _hardware_preflight(args.worker_ssh)
         if not hardware_preflight.get("passed"):
-            result = {"protocol": protocol, "hardware_preflight": hardware_preflight, "trials": [], "summary": {}}
+            result = {"protocol": protocol, "capacity": capacity, "hardware_preflight": hardware_preflight, "trials": [], "summary": {}}
             if args.output_dir:
                 write_artifact(args.output_dir, "throughput-energy.json", result)
             else:
@@ -529,6 +576,7 @@ def main() -> int:
             )
     result = {
         "protocol": protocol,
+        "capacity": capacity,
         "prompt": {
             "token_count": prompt_tokens_one,
             "token_count_exact": prompt_exact,
@@ -568,6 +616,9 @@ def main() -> int:
         and not metric_errors
         and nonfinite_numeric_values == 0
         and all(trial.errors == 0 and trial.token_count_exact for trial in rows)
+        and capacity.get("observed") is True
+        and isinstance(capacity.get("effective_state_slot_capacity"), int)
+        and capacity["effective_state_slot_capacity"] >= max(concurrencies)
         else "fail"
     )
     if args.output_dir:

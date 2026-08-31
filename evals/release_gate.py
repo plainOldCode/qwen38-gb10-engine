@@ -57,6 +57,7 @@ def main() -> int:
     parser.add_argument("--provenance", type=Path)
     parser.add_argument("--restart", type=Path, help="M0 deterministic request restart-stability artifact")
     parser.add_argument("--graph-equivalence", type=Path, help="M2 eager/graph token-equivalence artifact")
+    parser.add_argument("--capacity", type=Path, help="paired configured/effective state-capacity artifact")
     parser.add_argument("--throughput", type=Path)
     parser.add_argument("--required-cycles", type=int, default=100)
     parser.add_argument("--required-soak-seconds", type=int, default=8 * 60 * 60)
@@ -78,7 +79,12 @@ def main() -> int:
         required_cycles=args.required_cycles,
         required_soak_seconds=args.required_soak_seconds,
     )
-    performance = evaluate_performance(_read(args.throughput) if args.throughput else None)
+    throughput = _read(args.throughput) if args.throughput else None
+    if args.capacity:
+        capacity = _read(args.capacity)
+        throughput = dict(throughput or {})
+        throughput["capacity"] = capacity
+    performance = evaluate_performance(throughput)
     result = {"correctness": correctness, "performance": performance, "passed": correctness["passed"] and performance["passed"]}
     if args.output_dir:
         write_artifact(args.output_dir, "release-gate.json", result)

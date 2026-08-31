@@ -15,6 +15,7 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from engine.q38_gb10.artifacts import ArtifactBundle, run_command
+from engine.q38_gb10.capacity import paired_capacity_report
 from engine.q38_gb10.profiles import load_profile
 
 
@@ -51,6 +52,36 @@ def main() -> int:
         if path:
             bundle.add_file(path, name=f"{name}.log", role=name)
     command_failures: list[str] = []
+    if args.head_log and args.worker_log:
+        try:
+            capacity = paired_capacity_report(
+                args.head_log.read_text(encoding="utf-8", errors="replace"),
+                args.worker_log.read_text(encoding="utf-8", errors="replace"),
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            capacity = {"status": "fail", "error": f"{type(exc).__name__}: {exc}", "checks": []}
+        bundle.update({"capacity": capacity})
+        bundle.add_text(
+            "capacity.json",
+            json.dumps(capacity, indent=2, sort_keys=True) + "\n",
+            role="metrics",
+        )
+        if capacity.get("status") != "pass":
+            command_failures.append("capacity")
+    elif args.head_log or args.worker_log:
+        bundle.update({
+            "capacity": {
+                "status": "fail",
+                "reason": "paired head and worker logs are required",
+                "checks": [],
+            }
+        })
+        bundle.add_text(
+            "capacity.json",
+            '{"status":"fail","reason":"paired head and worker logs are required"}\n',
+            role="metrics",
+        )
+        command_failures.append("capacity")
     if args.source_root:
         inventory_command = ["python3", str(repo_root / "vendor" / "inventory.py"), str(args.source_root.resolve())]
         rc, out, err = run_command(inventory_command, timeout=120)

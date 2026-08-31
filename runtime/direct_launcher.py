@@ -201,6 +201,12 @@ def _common_env(options: DirectLaunchOptions) -> dict[str, str]:
         "TORCH_NCCL_DEBUG_INFO_TEMP_FILE": "/root/.triton/comm_lib_trace_rank_",
         "TORCH_NCCL_DEBUG_INFO_PIPE_FILE": "/tmp/fr_dump_pipe_",
         "Q38_PROFILE": "",
+        # Keep the configured admission ceiling visible to the Q38 adapter;
+        # the provider's effective state capacity is a separate startup
+        # observation and may be supplied as Q38_EFFECTIVE_STATE_SLOT_CAPACITY
+        # for a measured launch.
+        "Q38_MAX_RUNNING_REQUESTS": os.environ.get("Q38_MAX_RUNNING_REQUESTS", ""),
+        "Q38_EFFECTIVE_STATE_SLOT_CAPACITY": os.environ.get("Q38_EFFECTIVE_STATE_SLOT_CAPACITY", ""),
         # These controls are intentionally explicit in the generated launch
         # plan.  The raw-token guard remains enabled by default; operators may
         # disable it only for a documented, isolated forensics run so the
@@ -275,6 +281,7 @@ def _docker_command(
     environment = _common_env(options)
     environment.update(node_env)
     environment["Q38_PROFILE"] = profile.name
+    environment["Q38_MAX_RUNNING_REQUESTS"] = str(profile.max_running_requests)
     environment["Q38_STATE_SLOT_CAPACITY"] = str(profile.effective_state_slot_capacity)
     # The profile owns the graph safety policy.  An explicit forensic
     # environment value of ``1`` is still honored so an operator can isolate

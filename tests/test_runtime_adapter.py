@@ -68,6 +68,25 @@ class RuntimeAdapterTests(unittest.TestCase):
         text = runtime.metrics.prometheus_text()
         self.assertIn("q38_engine_state_acquires_total 1", text)
 
+    def test_capacity_snapshot_separates_configured_and_effective_values(self):
+        runtime = EngineRuntime(
+            state_capacity=8,
+            configured_request_ceiling=28,
+            effective_state_slot_capacity=8,
+        )
+        self.assertEqual(runtime.snapshot()["capacity"]["configured_request_ceiling"], 28.0)
+        self.assertEqual(runtime.snapshot()["capacity"]["effective_state_slot_capacity"], 8.0)
+        self.assertFalse(runtime.snapshot()["capacity"]["observed"])
+        runtime.record_capacity(
+            configured_request_ceiling=28,
+            effective_state_slot_capacity=8,
+            source="provider-startup",
+        )
+        capacity = runtime.snapshot()["capacity"]
+        self.assertTrue(capacity["observed"])
+        self.assertEqual(capacity["source"], "provider-startup")
+        self.assertIn("q38_engine_configured_request_ceiling", runtime.metrics.prometheus_text())
+
     def test_endpoint_status_does_not_call_models_ready_when_health_is_503(self):
         class Response:
             def __init__(self, status=200, body=b"{}"):
@@ -104,6 +123,7 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(result["health"]["http_status"], 503)
         self.assertEqual(result["metrics"]["selected"]["sglang:mamba_available_tokens"], 5.0)
         self.assertEqual(result["metrics"]["selected"]["sglang:num_running_reqs"], 2.0)
+        self.assertFalse(result["metrics"]["capacity"]["observed"])
 
 
 if __name__ == "__main__":

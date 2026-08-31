@@ -24,9 +24,19 @@ class EngineRuntime:
         self,
         *,
         state_capacity: int,
+        configured_request_ceiling: int | None = None,
+        effective_state_slot_capacity: int | None = None,
+        capacity_source: str = "control-plane",
+        capacity_observed: bool = False,
         zero_token_id: int = 0,
         zero_run_threshold: int = 3,
     ):
+        if (
+            isinstance(state_capacity, bool)
+            or not isinstance(state_capacity, int)
+            or state_capacity < 1
+        ):
+            raise ValueError("state_capacity must be a positive integer")
         self.state = RequestStateCoordinator(state_capacity)
         self.graph = GraphMetadataStore()
         self.metrics = Metrics()
@@ -36,7 +46,64 @@ class EngineRuntime:
             on_detection=self._on_token_detection,
         )
         self._handles: dict[str, StateHandle] = {}
-        self.metrics.set("state_slot_capacity", state_capacity)
+        configured = configured_request_ceiling if configured_request_ceiling is not None else state_capacity
+        effective = effective_state_slot_capacity if effective_state_slot_capacity is not None else state_capacity
+        self._capacity_source = str(capacity_source or "control-plane")
+        self._capacity_observed = bool(capacity_observed)
+        self._set_capacity_metrics(
+            configured_request_ceiling=configured,
+            effective_state_slot_capacity=effective,
+            observed=self._capacity_observed,
+        )
+
+    @staticmethod
+    def _validate_capacity(value: int, *, name: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise StateError(f"{name} must be a positive integer")
+        return value
+
+    def _set_capacity_metrics(
+        self,
+        *,
+        configured_request_ceiling: int,
+        effective_state_slot_capacity: int,
+        observed: bool,
+    ) -> None:
+        configured = self._validate_capacity(configured_request_ceiling, name="configured_request_ceiling")
+        effective = self._validate_capacity(effective_state_slot_capacity, name="effective_state_slot_capacity")
+        if effective > configured:
+            raise StateError("effective_state_slot_capacity cannot exceed configured_request_ceiling")
+        self.metrics.set("configured_request_ceiling", configured)
+        self.metrics.set("effective_state_slot_capacity", effective)
+        # Keep the old name for dashboards created before the explicit
+        # configured/effective split.  It represents the control-plane pool,
+        # not a claim about the provider's allocator.
+        self.metrics.set("state_slot_capacity", self.state.capacity)
+        self.metrics.set("capacity_observed", 1 if observed else 0)
+
+    def record_capacity(
+        self,
+        *,
+        configured_request_ceiling: int,
+        effective_state_slot_capacity: int,
+        source: str = "provider-startup",
+    ) -> None:
+        """Record a measured paired-provider capacity decision.
+
+        The state coordinator is deliberately not resized here: changing a
+        live slot pool would invalidate handles.  Operators should publish
+        this observation before admitting requests (or construct the hook
+        with the measured capacity), while this method keeps the evidence and
+        metrics unambiguous if the provider reports it after startup.
+        """
+
+        self._capacity_source = str(source or "provider-startup")
+        self._capacity_observed = True
+        self._set_capacity_metrics(
+            configured_request_ceiling=configured_request_ceiling,
+            effective_state_slot_capacity=effective_state_slot_capacity,
+            observed=True,
+        )
 
     def begin_request(
         self,
@@ -313,6 +380,13 @@ class EngineRuntime:
         current_graph = self.graph.current()
         return {
             "state": {"occupancy": self.state.occupancy(), "metrics": self.state.metrics()},
+            "capacity": {
+                "configured_request_ceiling": self.metrics.gauges.get("configured_request_ceiling"),
+                "effective_state_slot_capacity": self.metrics.gauges.get("effective_state_slot_capacity"),
+                "state_slot_capacity": self.metrics.gauges.get("state_slot_capacity"),
+                "observed": self._capacity_observed,
+                "source": self._capacity_source,
+            },
             # ``provided_fields`` is host-side validation bookkeeping and may
             # be a frozenset; expose only the JSON-safe device payload.
             "graph": {"current": current_graph.device_payload() if current_graph else None, "fallbacks": self.graph.fallback_count()},

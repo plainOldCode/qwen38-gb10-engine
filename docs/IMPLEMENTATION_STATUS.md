@@ -73,6 +73,21 @@ is never inferred from the 100-cycle result.
 No result is marked as a correctness or DeepSeek-beating pass by this
 control-plane implementation alone.
 
+## 2026-08-31 implementation-v12 control-plane checkpoint
+
+The latest source was rebuilt as `qwen38-gb10-engine:implementation-v12`
+(`sha256:f4f1cf946671342cbd0ff609b0b5538d11b0354487ee12b1c0e9307e41a87c80`)
+with a 130-file `/opt/q38-engine` payload. The local and image-build suites
+pass 217 tests with five expected live/CUDA skips. The new capacity boundary exports the
+configured request ceiling separately from the measured effective Mamba/GDN
+state pool; `evals/capacity.py` parses paired startup logs and the performance
+gate refuses C6 without a paired, observed effective capacity of at least six.
+The adapter also bounds its coordinator by a supplied effective pool, and the
+paired report rejects effective values above the configured ceiling. The
+preserved v8-style logs parse as 28 configured requests and eight effective
+state slots on both ranks. This is an evidence/control-plane update, not an
+M6/M7 release claim; no containers were started for this rebuild.
+
 ## 2026-08-31 implementation-v6 validation
 
 The `implementation-v6` image (`sha256:7fae486de272a26758fbd0a4ea8edc299112ba2ed099eb71cb4f78d1ade5c40a`)

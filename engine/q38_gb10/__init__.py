@@ -8,11 +8,14 @@ pinned SGLang image owns model execution.
 from .profiles import EngineProfile, load_profile, resolve_profile
 from .runtime import EngineRuntime
 from .state import RequestStateCoordinator
+from .capacity import CapacityObservation, paired_capacity_report
 
 __all__ = [
     "EngineProfile",
     "EngineRuntime",
     "RequestStateCoordinator",
+    "CapacityObservation",
+    "paired_capacity_report",
     "load_profile",
     "resolve_profile",
 ]

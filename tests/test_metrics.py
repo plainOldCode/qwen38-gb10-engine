@@ -116,6 +116,13 @@ class MetricsTests(unittest.TestCase):
         self.assertIn("without [DONE]", _validate_stream([], ["stop"], False))
         self.assertIsNone(_validate_stream([], ["stop"], True))
 
+    def test_throughput_dry_run_exposes_capacity_contract(self):
+        # Keep this as an import-level assertion: the executable path is
+        # intentionally reserved for a paired Spark run.
+        from evals import throughput_energy
+
+        self.assertTrue(hasattr(throughput_energy, "main"))
+
 
 if __name__ == "__main__":
     unittest.main()

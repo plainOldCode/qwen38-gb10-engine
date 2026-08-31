@@ -118,6 +118,13 @@ unset so its historical single-stream/radix throughput remains comparable;
 the mixed-prefill overlap experiment and its evidence are documented in
 `docs/IMPLEMENTATION_STATUS.md`.
 
+The Q38 adapter exports `configured_request_ceiling` and
+`effective_state_slot_capacity` as separate gauges. The latter is marked
+unobserved until SGLang's allocator decision is supplied through
+`Q38_EFFECTIVE_STATE_SLOT_CAPACITY` or a `capacity_event` callback. Parse both
+rank startup logs with `evals/capacity.py`; never infer effective concurrency
+from the configured flag alone.
+
 The compatibility wrapper refuses to launch a profile with this guard because
 the legacy Mia `start.sh` has no corresponding argument; use `--direct` for
 A5/A6/A7/A8 so the bound is actually applied.

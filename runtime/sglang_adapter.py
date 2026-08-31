@@ -83,6 +83,10 @@ class Q38SGLangAdapter:
         self,
         *,
         state_capacity: int,
+        configured_request_ceiling: int | None = None,
+        effective_state_slot_capacity: int | None = None,
+        capacity_source: str = "control-plane",
+        capacity_observed: bool = False,
         zero_token_id: int = 0,
         zero_run_threshold: int = 3,
         enabled: bool = True,
@@ -94,6 +98,10 @@ class Q38SGLangAdapter:
             HookConfig(
                 profile=os.environ.get("Q38_PROFILE", "a5-production-fp8"),
                 state_capacity=state_capacity,
+                configured_request_ceiling=configured_request_ceiling,
+                effective_state_slot_capacity=effective_state_slot_capacity,
+                capacity_source=capacity_source,
+                capacity_observed=capacity_observed,
                 zero_token_id=zero_token_id,
                 zero_run_threshold=zero_run_threshold,
             )
@@ -129,6 +137,22 @@ class Q38SGLangAdapter:
         except ValueError:
             capacity = 28
         try:
+            configured = int(os.environ.get("Q38_MAX_RUNNING_REQUESTS", "28"))
+        except ValueError:
+            configured = 28
+        raw_effective = os.environ.get("Q38_EFFECTIVE_STATE_SLOT_CAPACITY")
+        try:
+            effective = int(raw_effective) if raw_effective else capacity
+        except ValueError:
+            effective = capacity
+        if raw_effective and effective > 0:
+            # Once an operator supplies the provider's measured pool, use it
+            # for the control-plane coordinator as well.  This prevents the
+            # safety hook from advertising a larger slot pool than SGLang can
+            # actually back, while the configured admission ceiling remains a
+            # separate metric.
+            capacity = min(max(capacity, 1), effective)
+        try:
             zero_token_id = int(os.environ.get("Q38_ZERO_TOKEN_ID", "0"))
         except ValueError:
             zero_token_id = 0
@@ -138,9 +162,28 @@ class Q38SGLangAdapter:
             zero_run_threshold = 3
         return cls(
             state_capacity=max(capacity, 1),
+            configured_request_ceiling=max(configured, 1),
+            effective_state_slot_capacity=max(effective, 1),
+            capacity_source="environment" if raw_effective else "control-plane",
+            capacity_observed=bool(raw_effective),
             zero_token_id=max(zero_token_id, 0),
             zero_run_threshold=max(zero_run_threshold, 1),
             enabled=_env_bool("Q38_RAW_TOKEN_CANARY", True),
+        )
+
+    def capacity_event(
+        self,
+        *,
+        configured_request_ceiling: int,
+        effective_state_slot_capacity: int,
+        source: str = "provider-startup",
+    ) -> None:
+        """Record an allocator decision reported by the SGLang process."""
+
+        self.hook.capacity_event(
+            configured_request_ceiling=configured_request_ceiling,
+            effective_state_slot_capacity=effective_state_slot_capacity,
+            source=source,
         )
 
     def _ensure_started(self, req: Any, rid: str, metadata: dict[str, Any]) -> bool:

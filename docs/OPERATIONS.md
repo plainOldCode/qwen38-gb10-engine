@@ -44,6 +44,16 @@ PYTHONPATH=. python3 -m engine.q38_gb10.cli stop
 # fixed-protocol throughput/energy dry-run, then explicit --execute when ready
 PYTHONPATH=. python3 evals/throughput_energy.py --concurrency 1,2,4,6 --worker-ssh gx10-02@192.168.100.11
 
+# prove the allocator's effective state capacity before C6. The configured
+# max-running-requests value and the Mamba/GDN pool are intentionally separate.
+python3 evals/capacity.py --head-log artifacts/raw/head.log \
+  --worker-log artifacts/raw/worker.log --required-concurrency 6 \
+  --output-dir artifacts/raw/capacity
+PYTHONPATH=. python3 evals/throughput_energy.py --execute \
+  --concurrency 1,2,4,6 --worker-ssh gx10-02@192.168.100.11 \
+  --capacity-report artifacts/raw/capacity/capacity.json \
+  --output-dir artifacts/raw/throughput
+
 # read-only two-node hardware/runtime evidence before an A/B run
 python3 scripts/clock_guard.py --worker-ssh gx10-02@192.168.100.11
 python3 scripts/mtu_guard.py --worker-ssh gx10-02@192.168.100.11 --head-interface enp1s0f0np0 --worker-interface enp1s0f0np0
@@ -103,6 +113,7 @@ python3 evals/release_gate.py --bang artifacts/raw/bang-001-summary.json \
   --issue artifacts/raw/issue-36537-regression.json \
   --restart artifacts/restart/verified/restart-stability.json \
   --graph-equivalence artifacts/graph/verified/graph-equivalence.json \
+  --capacity artifacts/raw/capacity/capacity.json \
   --qsa artifacts/raw/qsa-parity.json --jit artifacts/raw/post-ready-jit-audit.json \
   --warmup artifacts/raw/warmup.json --soak artifacts/raw/native-256k-soak.json \
   --provenance artifacts/raw/<run>/manifest.json \

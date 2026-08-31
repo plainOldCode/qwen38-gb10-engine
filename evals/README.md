@@ -40,8 +40,14 @@ The other gates are intentionally separate:
   require `--allow-destructive`.
 * `throughput_energy.py` records raw C1/C2/C4/C6 trials, paired clock/MTU
   preflight, provider metric deltas, medians, TTFT/ITL, and summed two-node
-  GPU-rail tokens/J at the fixed 2000 MHz cap. Use
+  GPU-rail tokens/J at the fixed 2000 MHz cap. It also records the configured
+  request ceiling separately from the observed effective Mamba/GDN state
+  capacity; pass `--capacity-report` (from `capacity.py`) for release-grade
+  C6 evidence. Use
   `--skip-hardware-preflight` only for a documented diagnostic run.
+* `capacity.py` parses both rank startup logs and fails closed unless the
+  configured ceiling and effective state-slot capacity agree across head and
+  worker and the effective pool supports the requested concurrency.
 * `soak.py --execute` runs the mixed thinking/tool/non-thinking traffic profile
   across native-256K, 190K, 120K, 32K, and 1K contexts plus the 40K→45K→50K
   cache-growth sequence (eight hours by default) and stops at the first
@@ -65,5 +71,6 @@ The other gates are intentionally separate:
   or mutates CUDA Graphs.
 * `release_gate.py` evaluates saved BANG/lifecycle/soak, stream/tool, warmup,
   provenance, and throughput reports against the M6/M7 thresholds without
-  contacting or mutating a server; missing evidence and non-finite numeric
-  fields fail closed.
+  contacting or mutating a server; `--capacity` can attach a paired capacity
+  artifact to an older throughput report. Missing evidence and non-finite
+  numeric fields fail closed.

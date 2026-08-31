@@ -59,6 +59,12 @@ class GateTests(unittest.TestCase):
             "prompt": {"token_count": 256, "token_count_exact": True},
             "hardware_preflight": {"passed": True},
             "provider_metrics": {"observed": True},
+            "capacity": {
+                "status": "pass",
+                "configured_request_ceiling": 28,
+                "effective_state_slot_capacity": 8,
+                "observed": True,
+            },
             "nonfinite_numeric_values": 0,
             "trials": [
                 {"concurrency": 1, "token_count_exact": True},
@@ -78,6 +84,62 @@ class GateTests(unittest.TestCase):
         report["summary"]["6"]["aggregate_tok_s_median"] = 177.3
         self.assertFalse(evaluate_performance(report)["passed"])
 
+    def test_performance_requires_observed_effective_capacity(self):
+        report = {
+            "protocol": {
+                "clock_mhz": 2000,
+                "thinking": False,
+                "input_tokens": 256,
+                "output_tokens": 128,
+                "power_scope": "head+worker",
+            },
+            "prompt": {"token_count": 256, "token_count_exact": True},
+            "hardware_preflight": {"passed": True},
+            "provider_metrics": {"observed": True, "errors": [], "nonfinite_numeric_values": 0},
+            "nonfinite_numeric_values": 0,
+            "trials": [{"concurrency": value, "token_count_exact": True} for value in (1, 2, 4, 6)],
+            "summary": {
+                "1": {"stream_tok_s_median": 80, "tokens_per_joule_median": 2, "errors_total": 0},
+                "4": {"aggregate_tok_s_median": 150, "tokens_per_joule_median": 3, "errors_total": 0},
+                "6": {"aggregate_tok_s_median": 180, "tokens_per_joule_median": 4, "errors_total": 0},
+            },
+        }
+        result = evaluate_performance(report)
+        self.assertFalse(result["passed"])
+        self.assertIn(
+            "capacity-effective-observed",
+            {check["name"] for check in result["checks"] if not check["passed"]},
+        )
+
+    def test_single_capacity_value_is_not_paired_release_evidence(self):
+        report = {
+            "protocol": {
+                "clock_mhz": 2000,
+                "thinking": False,
+                "input_tokens": 256,
+                "output_tokens": 128,
+                "power_scope": "head+worker",
+            },
+            "prompt": {"token_count": 256, "token_count_exact": True},
+            "hardware_preflight": {"passed": True},
+            "provider_metrics": {"observed": True, "errors": [], "nonfinite_numeric_values": 0},
+            "capacity": {
+                "status": "unverified",
+                "configured_request_ceiling": 28,
+                "effective_state_slot_capacity": 8,
+                "observed": True,
+            },
+            "nonfinite_numeric_values": 0,
+            "trials": [{"concurrency": value, "token_count_exact": True} for value in (1, 2, 4, 6)],
+            "summary": {
+                "1": {"stream_tok_s_median": 80, "tokens_per_joule_median": 2, "errors_total": 0},
+                "4": {"aggregate_tok_s_median": 150, "tokens_per_joule_median": 3, "errors_total": 0},
+                "6": {"aggregate_tok_s_median": 180, "tokens_per_joule_median": 4, "errors_total": 0},
+            },
+        }
+        result = evaluate_performance(report)
+        self.assertFalse(result["passed"])
+
     def test_performance_rejects_nonfinite_summary_values(self):
         report = {
             "protocol": {
@@ -90,6 +152,12 @@ class GateTests(unittest.TestCase):
             "prompt": {"token_count": 256, "token_count_exact": True},
             "hardware_preflight": {"passed": True},
             "provider_metrics": {"observed": True, "errors": [], "nonfinite_numeric_values": 0},
+            "capacity": {
+                "status": "pass",
+                "configured_request_ceiling": 28,
+                "effective_state_slot_capacity": 8,
+                "observed": True,
+            },
             "nonfinite_numeric_values": 0,
             "trials": [{"concurrency": value, "token_count_exact": True} for value in (1, 2, 4, 6)],
             "summary": {

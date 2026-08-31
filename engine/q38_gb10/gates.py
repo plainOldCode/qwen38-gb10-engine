@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
+from .capacity import capacity_from_mapping
+
 
 DEEPSEEK_REFERENCE: dict[int, dict[str, float]] = {
     1: {"stream_tok_s": 72.9, "tokens_per_joule": 1.481},
@@ -383,6 +385,35 @@ def evaluate_performance(
             sorted(observed_concurrencies),
             sorted(required_concurrencies),
         )
+    )
+    capacity = report.get("capacity") if isinstance(report.get("capacity"), Mapping) else None
+    capacity_value = capacity_from_mapping(capacity)
+    # A single operator-supplied integer is useful for a diagnostic but is
+    # not paired evidence.  Only ``evals/capacity.py`` can emit the explicit
+    # pass status required for a release comparison.
+    capacity_status = isinstance(capacity, Mapping) and capacity.get("status") == "pass"
+    capacity_observed = isinstance(capacity, Mapping) and capacity.get("observed") is True
+    checks.extend(
+        [
+            _check(
+                "capacity-configured-ceiling",
+                capacity_status and capacity_value.configured_request_ceiling is not None and capacity_value.configured_request_ceiling >= 6,
+                capacity_value.configured_request_ceiling,
+                ">=6 configured request ceiling",
+            ),
+            _check(
+                "capacity-effective-observed",
+                capacity_status and capacity_observed and capacity_value.effective_state_slot_capacity is not None,
+                {"value": capacity_value.effective_state_slot_capacity, "observed": capacity_observed},
+                "paired observed effective capacity",
+            ),
+            _check(
+                "capacity-effective-supports-c6",
+                capacity_status and capacity_observed and capacity_value.effective_state_slot_capacity is not None and capacity_value.effective_state_slot_capacity >= 6,
+                capacity_value.effective_state_slot_capacity,
+                ">=6 effective state slots",
+            ),
+        ]
     )
     provider = report.get("provider_metrics") if isinstance(report.get("provider_metrics"), Mapping) else {}
     checks.append(_check("provider-metrics-observed", provider.get("observed") is True, provider.get("observed"), True))

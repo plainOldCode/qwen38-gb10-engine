@@ -1,6 +1,6 @@
 # Qwen3.8 GB10 Engine Plan
 
-Status: implementation in progress (control-plane, integration hooks, harness, and evidence tooling; live release gates open)
+Status: control-plane, integration hooks, harness, and evidence tooling implemented; live release gates open
 Last updated: 2026-08-31
 Initial target: Qwen3.8-Flash-Next on 2 x DGX Spark (GB10 / SM121), TP=2
 
@@ -416,6 +416,11 @@ At minimum export:
 - configured request ceiling and effective state-slot capacity;
 - TTFT, inter-token latency, prompt/output throughput, queue time, and errors;
 - per-node clock, utilization, memory, and GPU-rail power samples.
+
+The configured request ceiling and effective state-slot capacity are separate
+facts. `evals/capacity.py` parses the allocator's paired-rank startup lines;
+the performance gate requires an observed, rank-equal effective pool that can
+support C6 rather than accepting `max_running_requests` as a proxy.
 
 ## 7. Planned repository layout
 

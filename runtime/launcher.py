@@ -21,7 +21,7 @@ from typing import Any, Mapping
 
 from engine.q38_gb10.evidence import redact, sha256_text, write_artifact
 from engine.q38_gb10.errors import EngineError
-from engine.q38_gb10.metrics import parse_prometheus
+from engine.q38_gb10.metrics import find_metric, parse_prometheus
 from engine.q38_gb10.profiles import EngineProfile
 
 
@@ -339,10 +339,22 @@ def _metrics_status(*, base_url: str, api_key: str | None, timeout: float) -> di
                 "queue", "ttft",
             ))
         }
+        configured = find_metric(values, "max_running_requests")
+        if configured is None:
+            # The Q38 adapter exports the semantically clearer gauge name;
+            # retain compatibility with SGLang/provider spellings above.
+            configured = find_metric(values, "configured", "request", "ceiling")
+        effective = find_metric(values, "effective", "state", "slot")
         return {
             "available": True,
             "sample_count": len(values),
             "selected": selected,
+            "capacity": {
+                "configured_request_ceiling": int(configured) if configured is not None and configured.is_integer() else None,
+                "effective_state_slot_capacity": int(effective) if effective is not None and effective.is_integer() else None,
+                "observed": effective is not None,
+                "source": "provider-metrics" if effective is not None else "provider-metrics-unobservable",
+            },
             "text_sha256": sha256_text(text),
         }
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
