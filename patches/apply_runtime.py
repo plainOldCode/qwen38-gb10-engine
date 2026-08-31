@@ -29,6 +29,7 @@ GRAPH_BUFFER_TARGET = "python/sglang/srt/model_executor/cuda_graph_buffer_regist
 MAMBA_RADIX_TARGET = "python/sglang/srt/mem_cache/mamba_radix_cache.py"
 QSA_VARLEN_TARGET = "python/sglang/srt/layers/attention/qsa/sm121_varlen.py"
 QSA_SPARSE_TARGET = "python/sglang/srt/layers/attention/qsa/sparse_attn.py"
+QSA_BACKEND_TARGET = "python/sglang/srt/layers/attention/qwen_sparse_attn_backend.py"
 DRAFT_WORKER_TARGET = "python/sglang/srt/speculative/eagle_worker_v2.py"
 EAGLE_UTILS_TARGET = "python/sglang/srt/speculative/eagle_utils.py"
 EAGLE_COMMON_TARGET = "python/sglang/srt/speculative/eagle_worker_common.py"
@@ -610,6 +611,81 @@ SPECULATIVE_TARGET_COMMIT_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+KDA_QSA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        "import logging\nimport math\n",
+        "import logging\nimport math\nimport os\n",
+    ),
+    (
+        """    if is_sm121():
+        from sglang.srt.layers.attention.qsa.sm121_varlen import (
+            qsa_sm121_varlen_attention,
+        )
+
+        return qsa_sm121_varlen_attention
+""",
+        """    if is_sm121():
+        # q38-engine:qsa-sm121-route (KDA downstream route)
+        # q38-engine:kda-qsa-sm121-route
+        # The generic FA4/TRT-LLM path is not numerically safe on SM121 at
+        # long context. Use the KDA-generated packed QSA kernel for its
+        # qualified shape, while preserving the existing Mia fallback for
+        # unsupported shapes (or an explicitly disabled forensic run).
+        from sglang.kernels.kda_kernels.qwen38_qsa_sm121 import (
+            can_use_qwen38_qsa_sm121,
+            qwen38_qsa_sm121,
+        )
+        from sglang.srt.layers.attention.qsa.sm121_varlen import (
+            qsa_sm121_varlen_attention,
+        )
+
+        def qwen38_qsa_sm121_with_fallback(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q=1,
+            max_seqlen_k=0,
+            softmax_scale=1.0,
+            causal=True,
+            **kwargs,
+        ):
+            if (
+                os.environ.get("Q38_DISABLE_KDA_QSA", "0") != "1"
+                and max_seqlen_q == 1
+                and can_use_qwen38_qsa_sm121(
+                    q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_k
+                )
+            ):
+                return qwen38_qsa_sm121(
+                    q,
+                    k,
+                    v,
+                    cu_seqlens_q,
+                    cu_seqlens_k,
+                    max_seqlen_k,
+                    softmax_scale,
+                )
+            return qsa_sm121_varlen_attention(
+                q=q,
+                k=k,
+                v=v,
+                cu_seqlens_q=cu_seqlens_q,
+                cu_seqlens_k=cu_seqlens_k,
+                max_seqlen_q=max_seqlen_q,
+                max_seqlen_k=max_seqlen_k,
+                softmax_scale=softmax_scale,
+                causal=causal,
+                **kwargs,
+            )
+
+        return qwen38_qsa_sm121_with_fallback
+""",
+    ),
+)
+
+
 def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
     specs = {spec.patch_id: spec for spec in load_specs(manifest)}
     patch_plan = (
@@ -624,6 +700,7 @@ def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
         ("011-q38-speculative-target-commit", TARGET, SPECULATIVE_TARGET_COMMIT_REPLACEMENTS),
         ("012-q38-stable-mamba-state-slot", HYBRID_LINEAR_TARGET, HYBRID_LINEAR_REPLACEMENTS),
         ("013-q38-qsa-prefill-finite", QSA_SPARSE_TARGET, QSA_PREFILL_REPLACEMENTS),
+        ("014-q38-kda-qsa-sm121-route", QSA_BACKEND_TARGET, KDA_QSA_REPLACEMENTS),
     )
     results: list[dict[str, object]] = []
     for patch_id, target, replacements in patch_plan:

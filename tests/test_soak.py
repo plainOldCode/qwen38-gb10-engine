@@ -20,6 +20,7 @@ class SoakTests(unittest.TestCase):
         self.assertEqual(manifest["clock_mhz"], 2000)
         self.assertEqual(manifest["worker_ssh"], "worker")
         self.assertEqual(manifest["output_tokens"], 256)
+        self.assertEqual(manifest["request_timeout_seconds"], 1800.0)
         self.assertIn("return_token_ids", manifest["raw_token_transport"])
         self.assertEqual(len(manifest["traffic"]), 8)
         self.assertEqual(manifest["native_context_length"], 262_144)

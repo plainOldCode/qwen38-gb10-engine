@@ -1,0 +1,103 @@
+# KDA v2 / A0-A5 validation (2026-08-31)
+
+This report records the first paired validation of the downstream SM121 KDA
+QSA overlay.  It is an operational result summary; model weights, raw prompt
+payloads, and full rank logs remain outside git under `/tmp/q38-evidence-v7/`.
+
+## Build and provenance
+
+* Image: `qwen38-gb10-engine:kda-v2`, image ID
+  `sha256:a107fb59f2df84cf44b466edc43fd7e2dee531694d5f80a9c3069365f2f857ca`,
+  synchronized to `gx10-02`.
+* Runtime: SGLang base `lmsysorg/sglang:qwen38flashnext` with the pinned
+  downstream queue, NCCL runtime `2.30.7` on both ranks, FP8 E4M3 target and
+  draft KV, and the intentional 2,000 MHz cap.
+* KDA source hashes: wrapper
+  `9c2d20610fff25822a66fc929dd8bf3d44632e59d5aae918ef67c776c7a2cf91`,
+  kernel `7f8edc3c1404e171a43c47c77ade4de06717f4395905f477a0895eeaa565731a`.
+  The build installer is hash-checked and idempotent; the Qwen SM121 decode
+  resolver falls back to the original QSA route when the KDA shape predicate
+  is not satisfied.
+
+## Correctness evidence
+
+The A0 eager/no-speculation/no-radix control on `kda-v1` passed the exact
+native-256K bounded soak (1,247.84 s, four cycles, 16 responses, zero errors,
+zero raw-token-zero detections, zero non-finite values).  The paired hardware
+preflight observed 1,982 MHz on the head, 1,969 MHz on the worker, and MTU
+9,000 on the selected CX7 link on both nodes.
+
+The KDA v2 A2 target-graph arm then passed the same bounded soak (1,260.47 s,
+six cycles, 24 responses, zero errors, zero raw-token-zero detections, zero
+non-finite values).  This is a meaningful improvement over the earlier
+target-graph reproducer, but it does not by itself prove that all graph/state
+or QSA paths are fixed.
+
+The A5 production profile (NEXTN 3/1/4, radix `extra_buffer`, target and
+draft decode graphs, `prefill_max_requests=1`) passed:
+
+* lifecycle matrix: normal completion, disconnect/health, retract/continue,
+  immediate retry, C4-to-C1, effective-max-to-C1, tracking-boundary, and
+  page-boundary; abort-all and cache-flush are explicitly destructive and
+  remain skipped;
+* exact-tokenizer BANG-001, 100/100 C1-to-C2-to-C1 cycles at 120K cached
+  context plus a 30K fresh tail; zero bad responses, zero non-finite values,
+  and zero repeated raw token-ID-0 runs;
+* native-256K bounded mixed-traffic soak: 1,248.87 s, 26 cycles, 104 raw-token
+  responses, zero errors, zero raw-token-zero detections, zero non-finite
+  values, exact prompt/response counts, and `prompt_budget_ok=true` for the
+  259,980-token rendered case (native input budget 262,016).
+
+The exact artifacts and rank logs are retained in:
+
+* `/tmp/q38-evidence-v7/a5-kda-v2-lifecycle/`;
+* `/tmp/q38-evidence-v7/a5-kda-v2-bang100/`;
+* `/tmp/q38-evidence-v7/a5-kda-v2-soak/`.
+
+An eight-hour A5 native-256K soak was started after the bounded pass in
+`/tmp/a5-kda-v2-soak8h-0831` (head container) and is intentionally still
+classified as **running** until its final artifact reaches 28,800 seconds.
+
+## Graph boundary and performance evidence
+
+The first paired A5 throughput run used the production all-graph policy and
+the required fail-closed stream validation.  It failed correctness in one C1
+trial (1 request) and one C6 trial (5 requests).  The server logged
+`NaN detected in verify: target model logits` before the raw-token canary
+rejected the repeated ID-0 runs.  The artifact is
+`/tmp/q38-evidence-v7/a5-kda-v2-throughput/throughput-energy.json`; its rows
+are not release measurements.
+
+For isolation, the same image/profile was restarted with only
+`Q38_DISABLE_TARGET_VERIFY_CUDA_GRAPH=1`.  The exact paired throughput run
+then passed all 12 trials with no errors, no non-finite values, exact 256-token
+prompts, and valid 2,000 MHz/MTU preflight.  Its medians were:
+
+| Concurrency | Aggregate tok/s | Stream tok/s | Tokens/J | Acceptance |
+| ---: | ---: | ---: | ---: | ---: |
+| C1 | 27.73 | 27.74 | 0.805 | 0.350 |
+| C2 | 48.26 | 28.33 | 1.586 | 0.380 |
+| C4 | 62.04 | 20.67 | 1.993 | 0.399 |
+| C6 | 86.80 | 17.82 | 2.829 | 0.396 |
+
+The exact artifact is
+`/tmp/q38-evidence-v7/a5-target-eager-throughput-exact/throughput-energy.json`
+(SHA-256 `30eadfccf13598f0cef4db00fda830caba1ef06aed6dbcfa6a053f9ae5ca60f3`).
+These eager rows are a correctness isolation result, not the production M7
+candidate.  They remain below the recorded DeepSeek references (C1 72.9
+stream / 1.481 tokens/J, C4 142.4 aggregate / 2.814 tokens/J, C6 177.3
+aggregate / 3.421 tokens/J), so the performance release gate is open.
+
+## Interpretation and remaining gates
+
+The KDA overlay is a downstream Q38 integration/containment mechanism.  The
+remaining all-graph verify NaN is in the generic SGLang speculative
+worker/graph/state path; the repository can select an eager safety profile,
+guard and quarantine corrupted lineages, and preserve evidence, but it must
+not claim that the canary or KDA wrapper is the upstream numerical fix.
+
+M6 remains open until the detached 8-hour soak, post-ready JIT audit, and the
+approved destructive recovery cases are completed.  M7 remains open until a
+passing production A5 path (without disabling the production graph workload)
+exceeds every DeepSeek C1/C4/C6 throughput and tokens/J threshold while
+retaining the native-256K correctness gates.

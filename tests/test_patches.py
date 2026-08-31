@@ -18,7 +18,9 @@ from patches.apply_runtime import (
     MAMBA_RADIX_REPLACEMENTS,
     QSA_PREFILL_REPLACEMENTS,
     QSA_VARLEN_REPLACEMENTS,
+    KDA_QSA_REPLACEMENTS,
 )
+from patches.install_kda import install as install_kda_overlay
 
 
 class PatchTests(unittest.TestCase):
@@ -287,6 +289,36 @@ class PatchTests(unittest.TestCase):
             self.assertEqual(result["status"], "applied")
             self.assertEqual(
                 hashlib.sha256(target.read_bytes()).hexdigest(), spec.post_sha256
+            )
+
+    def test_kda_qsa_route_is_explicit_and_idempotent(self):
+        original = (
+            "import logging\nimport math\n"
+            "def _resolve_flash_attn_varlen_func():\n"
+            "    if is_sm121():\n"
+            "        from sglang.srt.layers.attention.qsa.sm121_varlen import (\n"
+            "            qsa_sm121_varlen_attention,\n"
+            "        )\n\n"
+            "        return qsa_sm121_varlen_attention\n"
+        )
+        updated = original
+        for before, after in KDA_QSA_REPLACEMENTS:
+            self.assertEqual(updated.count(before), 1)
+            updated = updated.replace(before, after, 1)
+        self.assertIn("q38-engine:kda-qsa-sm121-route", updated)
+        self.assertIn("Q38_DISABLE_KDA_QSA", updated)
+        self.assertIn("can_use_qwen38_qsa_sm121", updated)
+        self.assertIn("qsa_sm121_varlen_attention(", updated)
+
+    def test_kda_overlay_install_is_atomic_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = install_kda_overlay(root)
+            second = install_kda_overlay(root)
+            self.assertEqual(first[0]["status"], "installed")
+            self.assertEqual(second[0]["status"], "already-present")
+            self.assertTrue(
+                (root / "python/sglang/kernels/kda_kernels/qwen38_qsa_sm121/kernel.py").is_file()
             )
 
 

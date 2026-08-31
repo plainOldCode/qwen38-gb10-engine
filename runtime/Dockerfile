@@ -30,6 +30,8 @@ RUN python3 -m compileall -q /opt/q38-engine/engine /opt/q38-engine/evals /opt/q
     && python3 -m unittest discover -s /opt/q38-engine/tests >/dev/null \
     && python3 /opt/q38-engine/patches/sanitize_metrics.py --source-root /sgl-workspace/sglang \
        --output /opt/q38-engine/vendor/metrics-sanitizer-verification.json \
+    && python3 /opt/q38-engine/patches/install_kda.py --source-root /sgl-workspace/sglang \
+       > /opt/q38-engine/vendor/kda-overlay-verification.txt \
     && python3 /opt/q38-engine/patches/apply_runtime.py --source-root /sgl-workspace/sglang --json \
        > /opt/q38-engine/vendor/runtime-patch-verification.json \
     && python3 /opt/q38-engine/patches/apply.py --source-root /sgl-workspace/sglang --json \

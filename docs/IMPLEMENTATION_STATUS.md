@@ -63,6 +63,40 @@ still running separately and is not inferred from the 100-cycle result.
 No result is marked as a correctness or DeepSeek-beating pass by this
 control-plane implementation alone.
 
+## 2026-08-31 KDA v2 QSA overlay and A5 validation
+
+The paired `qwen38-gb10-engine:kda-v2` image adds a hash-checked, idempotent
+SM121 KDA QSA decode overlay.  Qualified Qwen3.8 shapes use the adapted KDA
+kernel with an explicit FP8-to-BF16 load boundary; unsupported shapes retain
+the pinned QSA resolver.  Both ranks report runtime NCCL 2.30.7, FP8 E4M3
+target/draft KV, and the intentional 2,000 MHz cap.  The exact source/image
+provenance and raw artifacts are summarized in
+`results/2026-08-31-kda-v2-validation.md`.
+
+The KDA v2 A2 target-graph bounded native-256K soak passed 1,260.47 seconds
+and 24 responses with zero errors, raw token-ID-0 detections, or non-finite
+values.  The A5 production profile then passed the lifecycle matrix's
+non-destructive variants, exact-tokenizer BANG-001 100/100 cycles, and a
+1,248.87-second native-256K mixed-traffic soak (26 cycles, 104 raw-token
+responses) with exact prompt/response counts and zero error/non-finite/ID-0
+events.  Abort-all and cache-flush remain explicitly destructive skips.
+
+The first all-graph A5 no-thinking throughput run still reproduced the known
+boundary: SGLang logged `NaN detected in verify: target model logits`, after
+which the fail-closed raw-token canary rejected C1/C6 ID-0 loops.  Restarting
+the same image with only target-verify CUDA Graph disabled made all 12 exact
+throughput trials pass, localizing the safe isolation arm, but its C1/C4/C6
+medians remain below the DeepSeek release references.  This confirms that the
+KDA overlay improves the target-graph A2 bounded path but is not a generic
+SGLang graph/state fix.
+
+An A5 production 8-hour native-256K soak is currently running under
+`/tmp/a5-kda-v2-soak8h-0831`; M6 is not marked complete until its final
+28,800-second artifact, post-ready JIT audit, and approved destructive
+recovery evidence exist.  M7 remains open pending a passing production
+all-graph A5 performance run that exceeds every DeepSeek throughput and
+tokens/J threshold.
+
 ## 2026-08-29/30 live isolation update
 
 The two repository-owned containers were explicitly stopped and replaced on

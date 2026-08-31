@@ -6,6 +6,7 @@
       "kind": "assert",
       "target": "python/sglang/srt/layers/attention/qwen_sparse_attn_backend.py",
       "expected_sha256": "f7a2d6ee594a55baad5ace22385c59eb63ee9b7d76893302f8252627cc7b68ec",
+      "post_sha256": "59fd3f11f95b28b3d81390183bde597d62235feb3d23e77989fee0b32fb0a5b2",
       "anchors": [
         "if is_sm121():",
         "qsa_sm121_varlen_attention",
@@ -228,6 +229,22 @@
       "reason": "Guard dense and chunked QSA prefill against zero/NaN softmax normalizers so an empty sparse row cannot become a repeated token-ID-0 stream.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
       "rollback": "Use the previous immutable image; the QSA indexer and scheduler ownership issue still requires separate upstream investigation."
+    },
+    {
+      "id": "014-q38-kda-qsa-sm121-route",
+      "kind": "replace",
+      "target": "python/sglang/srt/layers/attention/qwen_sparse_attn_backend.py",
+      "expected_sha256": "f7a2d6ee594a55baad5ace22385c59eb63ee9b7d76893302f8252627cc7b68ec",
+      "post_sha256": "59fd3f11f95b28b3d81390183bde597d62235feb3d23e77989fee0b32fb0a5b2",
+      "anchors": [
+        "def _resolve_flash_attn_varlen_func",
+        "qsa_sm121_varlen_attention",
+        "is_sm121()"
+      ],
+      "marker": "q38-engine:kda-qsa-sm121-route",
+      "reason": "Route qualified SM121 packed QSA decode through the KDA-derived kernel while retaining a bounded fallback for unsupported shapes and forensic comparison.",
+      "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
+      "rollback": "Set Q38_DISABLE_KDA_QSA=1 for a forensic fallback or use the previous immutable image; never edit a serving container."
     }
   ]
 }

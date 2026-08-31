@@ -101,6 +101,7 @@ def soak_manifest(
     concurrency: int,
     model: str,
     output_tokens: int = 128,
+    request_timeout_seconds: float = 1800.0,
     worker_ssh: str | None = None,
     hardware_preflight_required: bool = True,
 ) -> dict[str, Any]:
@@ -156,6 +157,7 @@ def soak_manifest(
         "duration_seconds": duration_seconds,
         "concurrency": concurrency,
         "output_tokens": output_tokens,
+        "request_timeout_seconds": request_timeout_seconds,
         "model": model,
         "clock_mhz": 2000,
         "worker_ssh": worker_ssh,
@@ -198,6 +200,12 @@ def main() -> int:
     parser.add_argument("--duration-seconds", type=int, default=8 * 60 * 60)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=64)
+    parser.add_argument(
+        "--request-timeout-seconds",
+        type=float,
+        default=1800.0,
+        help="per-request HTTP timeout; long native-context prefills need more than the legacy 600s default",
+    )
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH") or os.environ.get("Q38_WORKER_SSH"), help="SSH target for paired clock/MTU checks")
     parser.add_argument("--skip-hardware-preflight", action="store_true", help="diagnostic only: skip paired clock/MTU checks")
@@ -209,8 +217,13 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
-    if args.duration_seconds < 1 or args.concurrency < 1 or args.max_tokens < 1:
-        parser.error("duration, concurrency, and max-tokens must be positive")
+    if (
+        args.duration_seconds < 1
+        or args.concurrency < 1
+        or args.max_tokens < 1
+        or args.request_timeout_seconds <= 0
+    ):
+        parser.error("duration, concurrency, max-tokens, and request-timeout-seconds must be positive")
     if args.skip_hardware_preflight and args.hardware_preflight_report:
         parser.error("--skip-hardware-preflight and --hardware-preflight-report are mutually exclusive")
     manifest = soak_manifest(
@@ -218,6 +231,7 @@ def main() -> int:
         concurrency=args.concurrency,
         model=args.model,
         output_tokens=args.max_tokens,
+        request_timeout_seconds=args.request_timeout_seconds,
         worker_ssh=args.worker_ssh,
         hardware_preflight_required=not args.skip_hardware_preflight or args.hardware_preflight_report is not None,
     )
@@ -244,7 +258,16 @@ def main() -> int:
                 write_artifact(args.output_dir, "native-256k-soak.json", result)
             print(json.dumps(result, indent=2, sort_keys=True, default=str))
             return 2
-    clients = [OpenAIStreamClient(args.base_url, model=args.model, api_key=api_key, raw_token_probe=True) for _ in range(args.concurrency)]
+    clients = [
+        OpenAIStreamClient(
+            args.base_url,
+            model=args.model,
+            api_key=api_key,
+            timeout=args.request_timeout_seconds,
+            raw_token_probe=True,
+        )
+        for _ in range(args.concurrency)
+    ]
     workloads = [
         Workload(
             context_target=int(item["context_target"]),
