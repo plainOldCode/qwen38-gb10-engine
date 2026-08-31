@@ -71,7 +71,8 @@ finished and chunked-unfinished cache paths. It also latches
 fail closed until restart (the generic `SGLANG_RADIX_FORCE_MISS` name is kept
 as a compatibility diagnostic). `SGLANG_SANITIZE_NAN_LOGITS=1` is passed as a
 second provider-side non-finite backstop when supported by the pinned tree;
-the QSA-specific empty-KV finite guard remains patch 007. Operator abort and
+the packed QSA and KDA finite-normalizer guards remain patch 007 plus the
+hash-checked v6 overlay. Operator abort and
 pause/retract paths also
 drain the owned slot before SGLang reuses the request. The NEXTN draft boundary
 and post-append target-commit boundary are now wired by patches 010 and 011;
@@ -81,6 +82,12 @@ cache/timing, and GPU telemetry callbacks remain explicit adapter APIs; no
 import-time monkey-patching is used. Run `evals/qsa_parity.py --execute`
 inside an isolated runtime image (with the server stopped) before promoting an
 optimized QSA path.
+
+After readiness, run `scripts/jit_audit.py --execute` against both cache roots.
+The audit allows only the documented Triton `causal_conv1d_fwd/update_kernel`
+family to grow for an unseen shape; every other new or modified compiler entry
+is an unexpected post-ready JIT and fails closed. If a new family is needed,
+add its exact file pattern and a reviewed result before widening the allow-list.
 
 The graph policy is versioned with each profile. `a8-nextn-draft-eager` keeps
 target verification graphs but exports

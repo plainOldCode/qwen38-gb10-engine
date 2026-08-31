@@ -70,6 +70,10 @@ python3 scripts/jit_audit.py --execute --worker-ssh gx10-02@192.168.100.11 \
   --worker-cache-base /home/gx10-02/qwen38-gb10-engine/.cache/q38-engine \
   --required-cache-roots triton
 
+# The audit's default documented unbounded family is Triton causal-conv
+# fwd/update artifacts.  A different new kernel remains an unexpected JIT;
+# only add --allow-entry-prefix for a reviewed, exact cache path.
+
 # optimized SM121 QSA parity (run in the runtime image with the server stopped)
 docker exec -e PYTHONPATH=/opt/q38-engine q38-engine-head \
   python3 /opt/q38-engine/evals/qsa_parity.py --execute \

@@ -34,6 +34,7 @@ DRAFT_WORKER_TARGET = "python/sglang/srt/speculative/eagle_worker_v2.py"
 EAGLE_UTILS_TARGET = "python/sglang/srt/speculative/eagle_utils.py"
 EAGLE_COMMON_TARGET = "python/sglang/srt/speculative/eagle_worker_common.py"
 HYBRID_LINEAR_TARGET = "python/sglang/srt/layers/attention/hybrid_linear_attn_backend.py"
+SPEC_UTILS_TARGET = "python/sglang/srt/speculative/spec_utils.py"
 
 # Patch 011 layers a post-append target commit on the same source file as
 # patch 003.  The manifest records the final (003+011) digest; this is the
@@ -686,6 +687,40 @@ KDA_QSA_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+SPEC_UTILS_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (
+        """    bs = accept_lens.shape[0]
+    if accept_index.is_cuda:
+        from sglang.kernels.ops.mamba.mamba_state_scatter_triton import (
+            fused_commit_track_indices,
+        )
+
+        track_interval = (
+            get_exec().mamba.mamba_track_interval
+            if batch.mamba_track_indices is not None
+            else 0
+        )
+        return fused_commit_track_indices(
+            accept_index.contiguous(),
+            accept_lens,
+            batch.seq_lens if track_interval > 0 else None,
+            draft_token_num,
+            track_interval,
+        )
+""",
+        """    # q38-engine:safe-mamba-commit-indices
+    # The fused CUDA helper was removed from current SGLang main after the
+    # SM121 speculative-state fixes.  Keep this derivation on the explicit
+    # torch index path: it is deterministic across eager/graph streams and
+    # preserves the exact request-slot ownership used by the commit callback.
+    # This is a correctness isolation switch; performance must be measured
+    # separately before considering a narrowly scoped fused replacement.
+    bs = accept_lens.shape[0]
+""",
+    ),
+)
+
+
 def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
     specs = {spec.patch_id: spec for spec in load_specs(manifest)}
     patch_plan = (
@@ -701,6 +736,7 @@ def apply(manifest: Path, source_root: Path) -> list[dict[str, object]]:
         ("012-q38-stable-mamba-state-slot", HYBRID_LINEAR_TARGET, HYBRID_LINEAR_REPLACEMENTS),
         ("013-q38-qsa-prefill-finite", QSA_SPARSE_TARGET, QSA_PREFILL_REPLACEMENTS),
         ("014-q38-kda-qsa-sm121-route", QSA_BACKEND_TARGET, KDA_QSA_REPLACEMENTS),
+        ("015-q38-safe-mamba-commit-indices", SPEC_UTILS_TARGET, SPEC_UTILS_REPLACEMENTS),
     )
     results: list[dict[str, object]] = []
     for patch_id, target, replacements in patch_plan:

@@ -126,6 +126,14 @@ arm (A4) so a result cannot silently mix the two policies. This is a profile
 containment decision, not proof that all remaining graph/state failures share
 that cause; see [SGLang #36537](https://github.com/sgl-project/sglang/issues/36537).
 
+The v6 native-256K mixed soak still reached a sampler `next_token_logits` NaN
+at the 50K cache-growth phase after the bounded KDA/graph checks passed. The
+v7 candidate therefore adds patch 015, which removes SGLang's fused CUDA
+`fused_commit_track_indices` fast path and keeps the explicit Torch index
+derivation used by current SGLang main. This is a fail-closed isolation arm for
+SM121 speculative state ownership, not a generic root-cause claim or a speed
+optimization; its native soak and performance gates remain open.
+
 ### 3.3 DeepSeek design lessons to reuse
 
 The local DeepSeek V4 Flash engine established several practices that transfer
@@ -241,6 +249,11 @@ The packed fallback must also define the empty selected-KV behavior: a zero
 range or zero running softmax sum produces a finite zero output, never NaN or
 Inf. This boundary is patch 007 in the downstream queue and is tested
 separately from graph/state ownership.
+
+The qualified v6 KDA-derived SM121 route applies the same finite-output
+contract to its direct and split-merge normalizers. This is a containment
+boundary, not an assertion that numerical masking repairs stale speculative
+metadata; raw-token and state-lifecycle gates remain mandatory.
 
 For each QSA kernel, provide a BF16/FP32 PyTorch reference and compare:
 

@@ -245,6 +245,21 @@
       "reason": "Route qualified SM121 packed QSA decode through the KDA-derived kernel while retaining a bounded fallback for unsupported shapes and forensic comparison.",
       "profiles": ["a0-oracle", "a1-nextn-eager", "a2-target-graph", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
       "rollback": "Set Q38_DISABLE_KDA_QSA=1 for a forensic fallback or use the previous immutable image; never edit a serving container."
+    },
+    {
+      "id": "015-q38-safe-mamba-commit-indices",
+      "kind": "replace",
+      "target": "python/sglang/srt/speculative/spec_utils.py",
+      "expected_sha256": "573c71542142469f7d31dd0cf388be3789909c08002e30f9e36d0fbe36283e67",
+      "post_sha256": "2e2ea0bbae33c25a4ef944cfac9706d036cb8a9346a45b10b7b6565931988b89",
+      "anchors": [
+        "def _verify_commit_step_indices(",
+        "accept_indices_offset"
+      ],
+      "marker": "q38-engine:safe-mamba-commit-indices",
+      "reason": "Isolate the SM121 speculative-state commit from the fused CUDA index helper that current SGLang main removed; use deterministic torch index math until the fused path is proven safe on this graph/stream mix.",
+      "profiles": ["a1-nextn-eager", "a3-nextn-graph", "a4-nextn-radix-eager", "a5-production-fp8", "a6-nvfp4-kv-experimental", "a7-production-graph-safe", "a8-nextn-draft-eager"],
+      "rollback": "Use the previous immutable image; this patch is a correctness isolation candidate and must not be reverted without rerunning the native-256K soak."
     }
   ]
 }

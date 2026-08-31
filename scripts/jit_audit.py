@@ -4,7 +4,8 @@
 The warmup ladder is allowed to populate compiler caches.  Once readiness has
 been established, this audit replays the same deterministic shape family and
 requires that no new or modified cache entry appears unless its complete
-path is explicitly documented with ``--allow-entry-prefix``.  It checks both
+path is explicitly documented with ``--allow-entry-prefix`` or belongs to the
+narrow, shape-specialized ``triton-causal-conv1d`` family.  It checks both
 Spark cache roots when ``--worker-ssh`` is supplied and records exact prompt
 counts plus provider non-finite evidence.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -32,6 +34,22 @@ from scripts.warmup import _cache_path, request
 
 DEFAULT_SHAPES = (128, 1024, 4096, 16384)
 DEFAULT_CACHE_ROOTS = ("triton",)
+# Causal-conv is shape-specialized by Triton.  A new hash directory for this
+# family after readiness is therefore expected when a production shape was not
+# in the bounded warmup ladder.  Keep the allow-list deliberately narrow: only
+# the two known kernel entry points and their compiler artifacts are exempt.
+# Any other new/changed entry (including a different Triton kernel) remains a
+# fail-closed audit failure.
+DEFAULT_ALLOWED_FAMILIES = (
+    "triton-causal-conv1d",
+)
+_ALLOWED_FAMILY_PATTERNS = {
+    "triton-causal-conv1d": re.compile(
+        r"triton/[^/]+/(?:_causal_conv1d_(?:fwd|update)_kernel|"
+        r"__grp___causal_conv1d_(?:fwd|update)_kernel)\."
+        r"(?:cubin|json|llir|ptx|source|ttgir|ttir)$"
+    ),
+}
 
 
 def _roots() -> list[CacheRoot]:
@@ -67,20 +85,53 @@ def _allowed(path: str, prefixes: Iterable[str]) -> bool:
     return any(path.startswith(prefix) for prefix in prefixes)
 
 
+def _allowed_family(path: str, families: Iterable[str]) -> str | None:
+    """Return the documented family matching *path*, if any.
+
+    Matching is by complete cache-entry path rather than a loose substring so
+    an unrelated file cannot be smuggled through an allowed family name.
+    """
+
+    for family in families:
+        key = str(family)
+        pattern = _ALLOWED_FAMILY_PATTERNS.get(key)
+        if pattern is not None and pattern.fullmatch(path):
+            return key
+    return None
+
+
 def classify_post_ready_changes(
     result: Mapping[str, Any],
     *,
     allowed_prefixes: Iterable[str] = (),
+    allowed_families: Iterable[str] = DEFAULT_ALLOWED_FAMILIES,
 ) -> dict[str, Any]:
     """Return bounded changed-entry evidence and fail-closed classification."""
 
     prefixes = tuple(str(prefix) for prefix in allowed_prefixes if str(prefix))
+    families = tuple(
+        str(family)
+        for family in allowed_families
+        if str(family) in _ALLOWED_FAMILY_PATTERNS
+    )
     observed = sorted({
         str(entry)
         for key in ("new_entries", "changed_entries")
         for entry in (result.get(key, []) if isinstance(result.get(key, []), list) else [])
     })
-    unexpected = [entry for entry in observed if not _allowed(entry, prefixes)]
+    documented = {
+        entry: ("prefix", next(prefix for prefix in prefixes if _allowed(entry, (prefix,))))
+        for entry in observed
+        if _allowed(entry, prefixes)
+    }
+    documented.update(
+        {
+            entry: ("family", _allowed_family(entry, families))
+            for entry in observed
+            if entry not in documented and _allowed_family(entry, families) is not None
+        }
+    )
+    unexpected = [entry for entry in observed if entry not in documented]
     # ``cache.postcondition`` intentionally marks every new/changed entry as
     # unexpected when ``allow_new_entries=False``.  Re-evaluate that one
     # dimension here after applying the explicitly documented prefixes while
@@ -90,6 +141,11 @@ def classify_post_ready_changes(
     return {
         "observed_entries": observed,
         "allowed_prefixes": list(prefixes),
+        "allowed_families": list(families),
+        "documented_entries": [
+            {"entry": entry, "kind": kind, "rule": rule}
+            for entry, (kind, rule) in sorted(documented.items())
+        ],
         "unexpected_entries": unexpected,
         "passed": base_ok and not unexpected,
     }
@@ -137,6 +193,7 @@ def run_audit(
     worker_ssh: str | None,
     worker_cache_base: str | None,
     allowed_entry_prefixes: Iterable[str] = (),
+    allowed_families: Iterable[str] = DEFAULT_ALLOWED_FAMILIES,
 ) -> dict[str, Any]:
     roots = _roots()
     required = tuple(str(name) for name in required_cache_roots if str(name))
@@ -158,6 +215,7 @@ def run_audit(
         "worker_cache_base": worker_cache_base,
         "cache_scope": "head+worker" if worker_ssh else "head-only",
         "allowed_entry_prefixes": [str(prefix) for prefix in allowed_entry_prefixes if str(prefix)],
+        "allowed_families": [str(family) for family in allowed_families if str(family)],
     }
     api_before = _health(base_url, api_key)
     before_head = snapshot(roots)
@@ -196,7 +254,11 @@ def run_audit(
         required_roots=required,
         allow_new_entries=False,
     )
-    head_changes = classify_post_ready_changes(head_postcondition, allowed_prefixes=allowed_entry_prefixes)
+    head_changes = classify_post_ready_changes(
+        head_postcondition,
+        allowed_prefixes=allowed_entry_prefixes,
+        allowed_families=allowed_families,
+    )
     worker_postcondition: dict[str, Any] | None = None
     worker_changes: dict[str, Any] | None = None
     if worker_ssh:
@@ -211,7 +273,11 @@ def run_audit(
                     required_roots=required,
                     allow_new_entries=False,
                 )
-                worker_changes = classify_post_ready_changes(worker_postcondition, allowed_prefixes=allowed_entry_prefixes)
+                worker_changes = classify_post_ready_changes(
+                    worker_postcondition,
+                    allowed_prefixes=allowed_entry_prefixes,
+                    allowed_families=allowed_families,
+                )
             except RuntimeError as exc:
                 worker_postcondition = {"passed": False, "error": str(exc)}
     api_after = _health(base_url, api_key)
@@ -252,6 +318,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--worker-ssh", default=os.environ.get("WORKER_SSH") or os.environ.get("Q38_WORKER_SSH"))
     parser.add_argument("--worker-cache-base", default=os.environ.get("Q38_WORKER_CACHE_DIR"))
     parser.add_argument("--allow-entry-prefix", action="append", default=[], help="documented cache-entry prefix allowed to change after readiness")
+    parser.add_argument(
+        "--allow-family",
+        action="append",
+        default=list(DEFAULT_ALLOWED_FAMILIES),
+        help="documented unbounded compiler-cache family (repeatable; default: causal-conv1d)",
+    )
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
@@ -277,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
         worker_ssh=args.worker_ssh,
         worker_cache_base=args.worker_cache_base,
         allowed_entry_prefixes=args.allow_entry_prefix,
+        allowed_families=args.allow_family,
     )
     if args.output_dir:
         write_artifact(args.output_dir, "post-ready-jit-audit.json", result)

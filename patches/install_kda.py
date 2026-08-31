@@ -20,7 +20,7 @@ from pathlib import Path
 VENDOR_DIR = Path(__file__).resolve().parents[1] / "vendor" / "sglang_kda_qsa_sm121"
 FILES = {
     "__init__.py": "9c2d20610fff25822a66fc929dd8bf3d44632e59d5aae918ef67c776c7a2cf91",
-    "kernel.py": "7f8edc3c1404e171a43c47c77ade4de06717f4395905f477a0895eeaa565731a",
+    "kernel.py": "2c134578b73e4562f046de261c2d4cdd7ddf35e8ca292ee0aeebe3ba75cbbebb",
 }
 PACKAGE_INIT = """# SPDX-License-Identifier: Apache-2.0
 \"\"\"Q38-engine KDA kernel overlays for the pinned SGLang tree.\"\"\"

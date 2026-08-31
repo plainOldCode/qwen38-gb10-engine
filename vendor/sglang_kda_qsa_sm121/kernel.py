@@ -147,7 +147,14 @@ def _qsa_split_kernel(
         running_max = new_max
 
     if n_splits == 1:
-        output = accumulator / tl.where(running_sum > 0.0, running_sum, 1.0)[:, None]
+        # An empty/invalid selected-KV row must not turn a bad normalizer into
+        # NaN attention.  The packed fallback has the same contract.  Keep
+        # the guard inside the kernel because a graph replay cannot rely on a
+        # host-side check between the QSA output and the sampler.
+        valid = running_sum > 0.0
+        output = accumulator / tl.where(valid, running_sum, 1.0)[:, None]
+        finite = (output == output) & (output != float("inf")) & (output != -float("inf"))
+        output = tl.where(valid[:, None] & finite, output, 0.0)
         tl.store(
             out_ptr
             + query_idx * out_stride_t
@@ -189,7 +196,10 @@ def _qsa_split_kernel(
                 other=0.0,
             )
             merged_acc += weight[:, None] * partial
-        output = merged_acc / tl.where(merged_sum > 0.0, merged_sum, 1.0)[:, None]
+        valid = merged_sum > 0.0
+        output = merged_acc / tl.where(valid, merged_sum, 1.0)[:, None]
+        finite = (output == output) & (output != float("inf")) & (output != -float("inf"))
+        output = tl.where(valid[:, None] & finite, output, 0.0)
         tl.store(
             out_ptr
             + query_idx * out_stride_t

@@ -17,6 +17,15 @@ if __package__ in {None, ""}:
 from engine.q38_gb10.evidence import nonfinite_paths, write_artifact
 from engine.q38_gb10.cache import CacheRoot, postcondition, snapshot, snapshot_remote
 from evals.throughput_energy import _benchmark_prompt
+from evals.issue_36537_regression import TOOL
+from evals.tool_call_smoke import TOOL_NAME
+
+
+WARMUP_MODES: dict[str, tuple[bool, bool]] = {
+    "nonthinking": (False, False),
+    "thinking": (True, False),
+    "thinking-tools": (True, True),
+}
 
 
 def _cache_path(*, q38_name: str, runtime_name: str, fallback: str) -> Path:
@@ -33,22 +42,38 @@ def _cache_path(*, q38_name: str, runtime_name: str, fallback: str) -> Path:
     return Path(os.environ.get(q38_name) or os.environ.get(runtime_name) or fallback)
 
 
-def request(base_url: str, model: str, prompt: str, *, api_key: str | None, max_tokens: int) -> dict:
-    body = json.dumps({
+def request(
+    base_url: str,
+    model: str,
+    prompt: str,
+    *,
+    api_key: str | None,
+    max_tokens: int,
+    thinking: bool = False,
+    tools: bool = False,
+    reasoning_effort: str | None = None,
+) -> dict:
+    body: dict[str, object] = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
         "max_tokens": max_tokens,
         "stream": False,
-        "enable_thinking": False,
+        "enable_thinking": thinking,
         "chat_template_kwargs": {
-            "enable_thinking": False,
-            "preserve_thinking": False,
+            "enable_thinking": thinking,
+            "preserve_thinking": thinking,
         },
-    }).encode("utf-8")
+    }
+    if thinking and reasoning_effort:
+        body["reasoning_effort"] = reasoning_effort
+    if tools:
+        body["tools"] = [TOOL]
+        body["tool_choice"] = {"type": "function", "function": {"name": TOOL_NAME}}
+    payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         base_url.rstrip("/") + "/chat/completions",
-        data=body,
+        data=payload,
         method="POST",
         headers={"Content-Type": "application/json"},
     )
@@ -64,6 +89,16 @@ def main() -> int:
     parser.add_argument("--model", default=os.environ.get("Q38_SERVED_MODEL_NAME", "Qwen3.8-Flash-Next-NVFP4"))
     parser.add_argument("--shapes", default="128,1024,4096,16384")
     parser.add_argument("--max-tokens", type=int, default=8)
+    parser.add_argument(
+        "--modes",
+        default="nonthinking,thinking-tools",
+        help="comma-separated warmup modes: nonthinking, thinking, thinking-tools",
+    )
+    parser.add_argument(
+        "--reasoning-effort",
+        default=os.environ.get("Q38_REASONING_EFFORT", "low"),
+        help="reasoning_effort for thinking modes (empty disables it)",
+    )
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--required-cache-roots", default="triton", help="comma-separated roots that must contain a compiled entry")
@@ -76,6 +111,9 @@ def main() -> int:
         parser.error("--shapes must contain positive integers")
     if args.max_tokens < 1:
         parser.error("--max-tokens must be positive")
+    modes = [value.strip() for value in args.modes.split(",") if value.strip()]
+    if not modes or any(value not in WARMUP_MODES for value in modes):
+        parser.error(f"--modes must contain only: {', '.join(WARMUP_MODES)}")
     shape_token_contracts = []
     for shape in shapes:
         _prompt, count, exact = _benchmark_prompt(shape)
@@ -84,7 +122,17 @@ def main() -> int:
         "shapes": shapes,
         "base_url": args.base_url,
         "model": args.model,
-        "thinking": False,
+        "modes": [
+            {
+                "name": mode,
+                "thinking": WARMUP_MODES[mode][0],
+                "tools": WARMUP_MODES[mode][1],
+            }
+            for mode in modes
+        ],
+        "thinking": any(WARMUP_MODES[mode][0] for mode in modes),
+        "tools": any(WARMUP_MODES[mode][1] for mode in modes),
+        "reasoning_effort": args.reasoning_effort or None,
         "required_cache_roots": [value for value in args.required_cache_roots.split(",") if value],
         "worker_ssh": args.worker_ssh,
         "cache_scope": "head+worker" if args.worker_ssh else "head-only",
@@ -118,34 +166,44 @@ def main() -> int:
     records = []
     request_errors: list[dict[str, str | int]] = []
     nonfinite_numeric_values = 0
-    for shape in shapes:
-        prompt, prompt_tokens, prompt_exact = _benchmark_prompt(shape)
-        started = time.monotonic()
-        try:
-            response = request(
-                args.base_url,
-                args.model,
-                prompt,
-                api_key=args.api_key or os.environ.get("Q38_API_KEY"),
-                max_tokens=args.max_tokens,
-            )
-        except Exception as exc:  # preserve a complete failure artifact
-            elapsed = time.monotonic() - started
-            error = {"shape": shape, "error": f"{type(exc).__name__}: {exc}"}
-            records.append({"shape": shape, "elapsed_s": elapsed, "error": error["error"]})
-            request_errors.append(error)
-            print(f"shape={shape} failed after {elapsed:.2f}s: {error['error']}", file=sys.stderr)
+    for mode in modes:
+        thinking, tools = WARMUP_MODES[mode]
+        for shape in shapes:
+            prompt, prompt_tokens, prompt_exact = _benchmark_prompt(shape)
+            started = time.monotonic()
+            try:
+                response = request(
+                    args.base_url,
+                    args.model,
+                    prompt,
+                    api_key=args.api_key or os.environ.get("Q38_API_KEY"),
+                    max_tokens=args.max_tokens,
+                    thinking=thinking,
+                    tools=tools,
+                    reasoning_effort=args.reasoning_effort or None,
+                )
+            except Exception as exc:  # preserve a complete failure artifact
+                elapsed = time.monotonic() - started
+                error = {"mode": mode, "shape": shape, "error": f"{type(exc).__name__}: {exc}"}
+                records.append({"mode": mode, "shape": shape, "elapsed_s": elapsed, "error": error["error"]})
+                request_errors.append(error)
+                print(f"mode={mode} shape={shape} failed after {elapsed:.2f}s: {error['error']}", file=sys.stderr)
+                break
+            records.append({
+                "mode": mode,
+                "thinking": thinking,
+                "tools": tools,
+                "shape": shape,
+                "prompt_tokens_requested": shape,
+                "prompt_tokens": prompt_tokens,
+                "prompt_token_count_exact": prompt_exact,
+                "elapsed_s": time.monotonic() - started,
+                "usage": response.get("usage", {}),
+            })
+            nonfinite_numeric_values += len(nonfinite_paths(response))
+            print(f"mode={mode} shape={shape} elapsed={records[-1]['elapsed_s']:.2f}s")
+        if request_errors:
             break
-        records.append({
-            "shape": shape,
-            "prompt_tokens_requested": shape,
-            "prompt_tokens": prompt_tokens,
-            "prompt_token_count_exact": prompt_exact,
-            "elapsed_s": time.monotonic() - started,
-            "usage": response.get("usage", {}),
-        })
-        nonfinite_numeric_values += len(nonfinite_paths(response))
-        print(f"shape={shape} elapsed={records[-1]['elapsed_s']:.2f}s")
     after_cache = snapshot(roots)
     cache_result = postcondition(
         before_cache,

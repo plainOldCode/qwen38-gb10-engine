@@ -19,6 +19,7 @@ from patches.apply_runtime import (
     QSA_PREFILL_REPLACEMENTS,
     QSA_VARLEN_REPLACEMENTS,
     KDA_QSA_REPLACEMENTS,
+    SPEC_UTILS_REPLACEMENTS,
 )
 from patches.install_kda import install as install_kda_overlay
 
@@ -253,6 +254,36 @@ class PatchTests(unittest.TestCase):
         self.assertIn("q38-engine:speculative-target-commit", updated)
         self.assertIn("output_already_appended=True", updated)
 
+    def test_safe_mamba_commit_indices_drop_fused_cuda_fast_path(self):
+        before, after = SPEC_UTILS_REPLACEMENTS[0]
+        original = """def _verify_commit_step_indices():
+    bs = accept_lens.shape[0]
+    if accept_index.is_cuda:
+        from sglang.kernels.ops.mamba.mamba_state_scatter_triton import (
+            fused_commit_track_indices,
+        )
+
+        track_interval = (
+            get_exec().mamba.mamba_track_interval
+            if batch.mamba_track_indices is not None
+            else 0
+        )
+        return fused_commit_track_indices(
+            accept_index.contiguous(),
+            accept_lens,
+            batch.seq_lens if track_interval > 0 else None,
+            draft_token_num,
+            track_interval,
+        )
+    accept_indices_offset = torch.arange(0, 1)
+"""
+        self.assertEqual(original.count(before), 1)
+        updated = original.replace(before, after, 1)
+        self.assertIn("q38-engine:safe-mamba-commit-indices", updated)
+        self.assertIn("accept_indices_offset = torch.arange", updated)
+        self.assertNotIn("if accept_index.is_cuda", updated)
+        self.assertNotIn("return fused_commit_track_indices", updated)
+
     def test_mtp_commit_rebinds_state_slots_to_verify_request_ids(self):
         before, after = HYBRID_LINEAR_REPLACEMENTS[0]
         original = "def update_mamba_state_after_mtp_verify():\n" + before
@@ -320,6 +351,11 @@ class PatchTests(unittest.TestCase):
             self.assertTrue(
                 (root / "python/sglang/kernels/kda_kernels/qwen38_qsa_sm121/kernel.py").is_file()
             )
+
+    def test_kda_kernel_has_finite_output_guard(self):
+        source = (Path(__file__).resolve().parents[1] / "vendor/sglang_kda_qsa_sm121/kernel.py").read_text(encoding="utf-8")
+        self.assertGreaterEqual(source.count("finite = (output == output)"), 2)
+        self.assertGreaterEqual(source.count("tl.where(valid[:, None] & finite, output, 0.0)"), 2)
 
 
 if __name__ == "__main__":

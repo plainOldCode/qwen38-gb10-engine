@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-08-29",
+  "generated_at": "2026-08-31",
   "model": {
     "id": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
     "snapshot": "7b719225242aacd3dbd3f9407468c2ee9a9d2594"
@@ -13,8 +13,8 @@
     "sglang_commit": "d91c3682b0b429e4c70df63cd57f819588ce29b0",
     "overlay_commits": ["3ea3a37a1", "12070370f"],
     "overlay_source": "Qiaolin-Yu/sglang-qwen-next#38",
-    "observed_local_image_id": "sha256:5dfc5ec2f2d0d541b2bc572b784605b254df80b71dcd94fceaec6818f1ca95dd",
-    "observed_local_image_tag": "qwen38-gb10-engine:implementation-v3",
+    "observed_local_image_id": "sha256:d93dcb2465c5c217495abe48c00f049da8fc5501bd4e2d791a7cd3df06fe7fdd",
+    "observed_local_image_tag": "qwen38-gb10-engine:implementation-v7",
     "observed_local_image_verified_at": "2026-08-31"
   },
   "software": {

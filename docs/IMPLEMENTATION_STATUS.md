@@ -58,10 +58,62 @@ automation slice described by M0–M5:
 The executed QSA numerical fixture now passes its six BF16/FP8/MQA checks, but
 the complete optimized-kernel/reference matrix, eight-hour soak, and
 performance/energy release gates remain open milestones. The 100-cycle live
-evidence is closed for the rebuilt image; the fresh-start native-256K soak
-failed in its first cycle and is not inferred from the 100-cycle result.
+evidence is closed for the rebuilt image; a fresh-start native-256K soak is a
+separate gate and is never inferred from the 100-cycle result.
 No result is marked as a correctness or DeepSeek-beating pass by this
 control-plane implementation alone.
+
+## 2026-08-31 implementation-v6 validation
+
+The `implementation-v6` image (`sha256:7fae486de272a26758fbd0a4ea8edc299112ba2ed099eb71cb4f78d1ade5c40a`)
+adds a finite-output guard to both direct and split-merge paths of the KDA
+SM121 QSA overlay. The guard is numerical containment only: it masks invalid
+normalizers/non-finite attention output to a finite zero vector, while the
+raw-token canary remains the semantic fail-closed boundary.
+
+The v6 A5 service passed the exact public #36537 thinking+tools regression and
+non-thinking control, the expanded paired warmup (non-thinking and
+thinking+tools across 128/1,024/4,096/16,384), the exact four-shape post-ready
+JIT audit, exact BANG-001 100/100 cycles, non-destructive lifecycle matrix,
+thinking-disabled SSE smoke, and exact structured tool-call smoke. The KDA
+finite guard did not change the 100-cycle raw-token result: zero ID-0 runs,
+zero non-finite values, and exact 131,980/164,995 rendered prompt counts.
+
+The JIT audit now has one explicit unbounded-family rule for Triton's
+shape-specialized `causal_conv1d_fwd/update_kernel` artifacts. It still rejects
+every unrelated new or modified cache entry. The paired warmup and the
+exact-tokenizer head audit are separate artifacts because the host Python
+environment does not carry the model tokenizer.
+
+The exact-tokenizer, concurrency-four native-256K mixed soak against v6 was
+fail-closed after 16 cycles (747.6808 seconds). In the `50k-cache-growth`
+phase, both ranks logged sampler `NaN` for `next_token_logits`; four requests
+then hit the raw ID-0 canary and returned HTTP 400. The failure bundle is
+`/tmp/q38-evidence-v10/a5-v6-soak-failed-20260831/`; its summary SHA-256 is
+`40bbaed4c9d729f20f63a8f455a6deb56f61dc3730b975fe975598c1bfaff2a8`. The
+zero external ID-0/non-finite counters are containment postconditions, not an
+M6 pass. M7 throughput/tokens-per-joule trials remain blocked on a passing
+correctness review and must still exceed the recorded DeepSeek C1/C4/C6
+references at 2000 MHz.
+
+## 2026-08-31 implementation-v7 candidate
+
+The `implementation-v7` image adds patch `015-q38-safe-mamba-commit-indices`.
+It removes the fused CUDA `fused_commit_track_indices` fast path from
+`spec_utils._verify_commit_step_indices` and uses the explicit Torch index
+derivation used by current SGLang main. This is a correctness-isolation
+candidate for the SM121 speculative-state boundary, not a performance claim;
+the image was built and verified with source digest
+`2e2ea0bbae33c25a4ef944cfac9706d036cb8a9346a45b10b7b6565931988b89` and image
+ID `sha256:d93dcb2465c5c217495abe48c00f049da8fc5501bd4e2d791a7cd3df06fe7fdd`.
+
+The fresh v7 A5 service passed the exact #36537 thinking+tools and
+non-thinking controls, paired mode warmup, and four-shape post-ready JIT audit.
+The exact BANG-001 (132K cached/165K fresh, C1→C2→C1) passed 100/100 cycles
+with exact rendered counts, raw IDs observable, `detections=0`, and
+`nonfinite_numeric_values=0`. The fresh native-256K mixed soak is still
+running; M6 and M7 remain open until that gate and the DeepSeek-relative
+performance/energy thresholds pass.
 
 ## 2026-08-31 KDA v2 QSA overlay and A5 validation
 
