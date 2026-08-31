@@ -28,6 +28,8 @@ PYTHONPATH=. python3 evals/throughput_energy.py --concurrency 1,2,4,6 --worker-s
 python3 evals/stream_smoke.py
 python3 evals/tool_call_smoke.py
 python3 evals/soak.py
+python3 evals/restart_stability.py --head-before before-head.json --head-after after-head.json \
+  --worker-before before-worker.json --worker-after after-worker.json
 python3 scripts/jit_audit.py
 python3 scripts/graph_audit.py /path/to/head.log /path/to/worker.log
 python3 evals/qsa_parity.py
@@ -80,6 +82,13 @@ path that the profile disables.
 Performance execution requires the paired clock/MTU preflight and sums GPU
 rail power from both nodes; pass `--skip-hardware-preflight` only for a
 documented diagnostic experiment.
+
+M0 restart evidence is a verifier, not an automated restart command. Capture
+the same deterministic request before and after a deliberately clean operator
+restart on both ranks, including the complete raw-token SHA-256, rendered
+prompt/request fingerprint, source/kernel hashes, and image/NCCL hashes. The
+verifier refuses bounded token prefixes and missing paired provenance, so a
+matching decoded response cannot hide a raw-token or image mismatch.
 
 ## License
 

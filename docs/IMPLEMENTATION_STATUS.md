@@ -50,6 +50,10 @@ automation slice described by M0–M5:
 * `scripts/clock_guard.py`, `mtu_guard.py`, `nccl_report.py`, and
   `collect_artifacts.py` provide read-only paired-node evidence with
   redaction, strict source/runtime parity, and preserved failure artifacts;
+* `evals/restart_stability.py` verifies the M0 deterministic request across a
+  clean restart on both ranks from complete raw-token, request-fingerprint,
+  source/kernel, image, and NCCL hashes; it refuses the bounded token prefixes
+  used by ordinary redacted artifacts and never restarts a serving process;
 * `q38-engine serve --profile ... --direct` builds all A0–A7 two-node argv
   variants, preflights model/image/NCCL/paired image identity/clock/MTU state,
   keeps API keys out of generated SSH/Docker argv, and the compatibility

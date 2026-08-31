@@ -90,6 +90,7 @@ def evaluate_correctness(
     tool: Mapping[str, Any] | None = None,
     warmup: Mapping[str, Any] | None = None,
     provenance: Mapping[str, Any] | None = None,
+    restart: Mapping[str, Any] | None = None,
     issue: Mapping[str, Any] | None = None,
     qsa: Mapping[str, Any] | None = None,
     jit: Mapping[str, Any] | None = None,
@@ -252,13 +253,20 @@ def evaluate_correctness(
     qsa_manifest = qsa.get("manifest") if isinstance(qsa.get("manifest"), Mapping) else {}
     qsa_phases = qsa_manifest.get("phases", []) if isinstance(qsa_manifest, Mapping) else []
     qsa_formats = qsa_manifest.get("kv_formats", []) if isinstance(qsa_manifest, Mapping) else []
-    qsa_nonfinite = [item.get("nonfinite_values", 1) for item in qsa.get("checks", []) if isinstance(item, Mapping)]
+    qsa_checks = qsa.get("checks", []) if isinstance(qsa.get("checks"), list) else []
+    qsa_optimized = [item for item in qsa_checks if isinstance(item, Mapping) and item.get("kind") == "optimized"]
+    qsa_executed_phases = {item.get("phase") for item in qsa_optimized}
+    qsa_executed_formats = {item.get("kv_format") for item in qsa_optimized}
+    qsa_nonfinite = [item.get("nonfinite_values", 1) for item in qsa_checks if isinstance(item, Mapping) and item.get("kind") == "optimized"]
     checks.extend(
         [
             _check("qsa-parity-status", qsa.get("status") == "pass", qsa.get("status"), "pass"),
-            _check("qsa-parity-checks", _passed_checks(qsa), len(qsa.get("checks", [])) if isinstance(qsa.get("checks"), list) else 0, "all checks pass"),
+            _check("qsa-parity-checks", _passed_checks(qsa), len(qsa_checks), "all checks pass"),
             _check("qsa-parity-phases", set(qsa_phases) >= {"prefill", "decode", "verify"}, qsa_phases, "prefill/decode/verify"),
             _check("qsa-parity-kv-formats", {"bf16", "fp8_e4m3"}.issubset(set(qsa_formats)), qsa_formats, "BF16 and FP8 E4M3"),
+            _check("qsa-parity-optimized-checks", bool(qsa_optimized) and all(item.get("passed") is True for item in qsa_optimized), len(qsa_optimized), ">0 optimized checks"),
+            _check("qsa-parity-optimized-phases", {"prefill", "decode", "verify"}.issubset(qsa_executed_phases), sorted(qsa_executed_phases), "optimized prefill/decode/verify"),
+            _check("qsa-parity-optimized-kv-formats", {"bf16", "fp8_e4m3"}.issubset(qsa_executed_formats), sorted(qsa_executed_formats), "optimized BF16 and FP8 E4M3"),
             _check("qsa-parity-nonfinite", bool(qsa_nonfinite) and all(_integer(value, default=1) == 0 for value in qsa_nonfinite), qsa_nonfinite, 0),
         ]
     )
@@ -301,6 +309,18 @@ def evaluate_correctness(
                 worker_equality,
                 "equal paired source inventory",
             ),
+        ]
+    )
+    # M0 is intentionally independent from the live BANG and soak reports.
+    # A healthy restart or a matching image ID alone is not enough: the
+    # deterministic request must expose the complete raw-token digest and
+    # both ranks must carry the same source/kernel provenance before and after
+    # the restart.  ``restart_stability.py`` emits the detailed checks.
+    restart = restart or {}
+    checks.extend(
+        [
+            _check("restart-stability-status", restart.get("status") == "pass", restart.get("status"), "pass"),
+            _check("restart-stability-checks", _passed_checks(restart), len(restart.get("checks", [])) if isinstance(restart.get("checks"), list) else 0, "all checks pass"),
         ]
     )
     return {"passed": bool(checks) and all(item["passed"] for item in checks), "checks": checks}

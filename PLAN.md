@@ -228,6 +228,12 @@ When Qwen4Exp support lands in upstream SGLang, remove downstream patches only
 after the upstream replacement passes the same regression matrix. Do not rebase
 the working production path merely because a PR merged.
 
+The current upstream review is also captured in
+`vendor/upstream-status.json`. It keeps generic Qwen architecture support,
+XPU portability work, merged state relocation, and open GB10 graph regressions
+as separate records; none is consumable as a CUDA/GB10 correctness fix by
+itself.
+
 ## 5. Engine architecture
 
 ### 5.1 Downstream source model
@@ -532,6 +538,11 @@ performance milestone; silently comparing a lower concurrency is not a pass.
 - implement the fail-closed patch transaction framework;
 - create A0 with native 262,144 context and FP8 KV;
 - expose raw token IDs/logprobs and reproducible artifact manifests.
+
+The M0 verifier (`evals/restart_stability.py`) compares a complete raw-token
+digest, rendered-request fingerprint, and source/kernel plus image/runtime
+hashes before and after a clean restart on both ranks. It is side-effect free;
+the operator performs the deliberate restart and captures the four snapshots.
 
 Exit: the same deterministic request is stable across restart and both ranks
 match all source/kernel hashes.

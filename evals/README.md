@@ -55,6 +55,10 @@ The other gates are intentionally separate:
   prefill/decode/verify fixtures against the torch oracle. Run it inside the
   runtime image with the serving process stopped; unavailable vendor kernels
   are reported as unavailable rather than counted as a pass.
+* `restart_stability.py` compares a deterministic request before and after a
+  clean operator restart on both ranks. It requires a complete raw-token
+  digest, request fingerprint, and equal source/kernel plus image/runtime
+  hashes; it never performs the restart itself.
 * `release_gate.py` evaluates saved BANG/lifecycle/soak, stream/tool, warmup,
   provenance, and throughput reports against the M6/M7 thresholds without
   contacting or mutating a server; missing evidence and non-finite numeric

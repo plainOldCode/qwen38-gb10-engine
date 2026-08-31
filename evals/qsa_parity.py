@@ -50,6 +50,17 @@ def fixture_manifest(*, device: str = "cuda", seed: int = 20260830) -> dict[str,
             "batch_transitions": [1, 2, 4, 6],
             "empty_selected_kv": True,
         },
+        "executable_matrix": {
+            "optimized_phases": ["prefill", "decode", "verify"],
+            "optimized_kv_formats": ["bf16", "fp8_e4m3"],
+            "contract_only": [
+                "context_lengths",
+                "page_size",
+                "tracking_interval",
+                "pointer_alignments",
+                "batch_transitions",
+            ],
+        },
         "tolerance": {"atol": 0.20, "rtol": 0.20},
         "raw_token_gate": "not applicable; numeric tensor parity only",
     }
@@ -80,7 +91,17 @@ def _finite_max_abs(actual: Any, expected: Any) -> tuple[float, float, int]:
     return float(delta.max().item()), float(scale.max().item()), nonfinite
 
 
-def _assert_close(name: str, actual: Any, expected: Any, *, atol: float, rtol: float) -> dict[str, Any]:
+def _assert_close(
+    name: str,
+    actual: Any,
+    expected: Any,
+    *,
+    atol: float,
+    rtol: float,
+    phase: str,
+    kv_format: str,
+    operator: str,
+) -> dict[str, Any]:
     max_abs, max_expected, nonfinite = _finite_max_abs(actual, expected)
     import torch
 
@@ -94,7 +115,53 @@ def _assert_close(name: str, actual: Any, expected: Any, *, atol: float, rtol: f
         "atol": atol,
         "rtol": rtol,
         "shape": list(actual.shape),
+        "kind": "optimized",
+        "phase": phase,
+        "kv_format": kv_format,
+        "operator": operator,
     }
+
+
+def _contract_boundary_checks() -> list[dict[str, Any]]:
+    """Validate every declared layout boundary without claiming kernel parity.
+
+    These checks run on a normal development host and make the fixture's
+    integer metadata coverage executable.  Optimized-kernel checks below still
+    require the runtime image and CUDA; a passing contract check is never
+    substituted for a vendor-kernel result.
+    """
+
+    from kernels.sm121.reference import QSAFixture, validate_qsa_layout, validate_qsa_metadata
+
+    manifest = fixture_manifest(device="contract")
+    boundaries = manifest["boundaries"]
+    checks: list[dict[str, Any]] = []
+
+    def add(name: str, passed: bool, observed: Any, required: Any) -> None:
+        checks.append({"name": name, "passed": bool(passed), "kind": "contract", "observed": observed, "required": required})
+
+    contexts = list(boundaries["context_lengths"])
+    layouts = []
+    try:
+        for context in contexts:
+            layouts.append(validate_qsa_layout(context_length=context, page_size=boundaries["page_size"], tracking_interval=boundaries["tracking_interval"], pointer_alignment_bytes=16, kv_format="fp8_e4m3"))
+        add("contract-context-boundaries", len(layouts) == len(contexts), len(layouts), len(contexts))
+        add("contract-page-boundaries", {bool(item["at_page_boundary"]) for item in layouts} == {True, False}, [item["context_length"] for item in layouts if item["at_page_boundary"]], "both sides of page boundary")
+        add("contract-tracking-boundaries", {bool(item["at_tracking_boundary"]) for item in layouts} == {True, False}, [item["context_length"] for item in layouts if item["at_tracking_boundary"]], "both sides of tracking boundary")
+        alignment_results = [validate_qsa_layout(context_length=65, pointer_alignment_bytes=alignment, kv_format="fp8_e4m3") for alignment in boundaries["pointer_alignments"]]
+        add("contract-pointer-alignments", [item["pointer_alignment_bytes"] for item in alignment_results] == boundaries["pointer_alignments"], [item["pointer_alignment_bytes"] for item in alignment_results], boundaries["pointer_alignments"])
+        phase_results = []
+        for phase in manifest["phases"]:
+            for batch in boundaries["batch_transitions"]:
+                fixture = QSAFixture(phase=phase, batch_size=batch, query_rows=batch, kv_rows=max(8, batch), selected_k=1, cu_seqlens=tuple(range(batch + 1)), context_length=65, capture_bucket=batch, live_batch_size=batch)
+                fixture.validate()
+                phase_results.append((phase, batch))
+        add("contract-phase-batch-transitions", len(phase_results) == len(manifest["phases"]) * len(boundaries["batch_transitions"]), phase_results, "all phases x C1/C2/C4/C6")
+        validate_qsa_metadata(cu_seqlens=[0, 1, 2], seq_lens=[64, 65], selected_indices=[[0], [1]], kv_rows=2, query_rows=2)
+        add("contract-integer-metadata", True, "int32-equivalent metadata accepted", True)
+    except (TypeError, ValueError) as exc:
+        add("contract-boundaries", False, f"{type(exc).__name__}: {exc}", "all declared boundaries valid")
+    return checks
 
 
 def _kv_cast(torch: Any, values: Any, *, kv_format: str) -> Any:
@@ -214,6 +281,44 @@ def _gqa_chunk_fixture(torch: Any, *, device: str, kv_format: str) -> dict[str, 
     return {"actual": actual, "expected": expected, "name": f"sparse-gqa-chunk-prefill-{kv_format}"}
 
 
+def _gqa_decode_fixture(torch: Any, *, device: str, kv_format: str) -> dict[str, Any]:
+    """Exercise the dense packed interface with one query per request."""
+
+    from kernels.sm121.torch_reference import sparse_attention_torch
+    from sglang.srt.layers.attention.qsa.sparse_attn import sparse_gqa_fwd_interface_triton
+
+    rows, kv_rows, q_heads, kv_heads, head_dim, topk = 4, 32, 8, 1, 64, 8
+    q = torch.randn((rows, q_heads, head_dim), device=device, dtype=torch.bfloat16)
+    k = _kv_cast(torch, torch.randn((kv_rows, kv_heads, head_dim), device=device), kv_format=kv_format)
+    v = _kv_cast(torch, torch.randn((kv_rows, kv_heads, head_dim), device=device), kv_format=kv_format)
+    indices = torch.empty((rows, topk), device=device, dtype=torch.int32)
+    expected_rows = []
+    scale = 1.0 / (head_dim**0.5)
+    for row in range(rows):
+        width = min(topk, row + 1)
+        indices[row].fill_(-1)
+        indices[row, :width] = torch.tensor(
+            [(row * 7 + column * 3) % kv_rows for column in range(width)],
+            device=device,
+            dtype=torch.int32,
+        )
+        expected_rows.append(
+            sparse_attention_torch(
+                q[row : row + 1],
+                k,
+                v,
+                indices[row : row + 1, :width],
+                cu_seqlens_q=torch.tensor([0, 1], device=device, dtype=torch.int32),
+                phase="decode",
+                scale=scale,
+                kv_format=kv_format,
+            )[0]
+        )
+    cu = torch.arange(rows + 1, device=device, dtype=torch.int32)
+    actual = sparse_gqa_fwd_interface_triton(q, k, v, kv_rows, indices, cu, scale)
+    return {"actual": actual, "expected": torch.stack(expected_rows, dim=0), "name": f"sparse-gqa-decode-{kv_format}"}
+
+
 def _sm121_empty_kv_fixture(torch: Any, *, device: str) -> dict[str, Any]:
     """Exercise the packed varlen kernel's empty selected-KV contract.
 
@@ -293,20 +398,27 @@ def run(*, device: str = "cuda", seed: int = 20260830) -> dict[str, Any]:
         torch.manual_seed(seed)
         if device.startswith("cuda"):
             torch.cuda.manual_seed_all(seed)
-        checks = []
+        checks = _contract_boundary_checks()
         # The sparse SM121 GQA operators are the production FP8 boundary and
         # must be checked in both the BF16 oracle arm and the FP8 E4M3 arm.
         for kv_format in ("bf16", "fp8_e4m3"):
-            for fixture in (_gqa_fixture, _gqa_chunk_fixture):
+            for fixture, phase, operator in (
+                (_gqa_fixture, "prefill", "sparse_gqa_fwd_interface_triton"),
+                (_gqa_chunk_fixture, "verify", "sparse_gqa_fwd_interface_triton_ck"),
+                (_gqa_decode_fixture, "decode", "sparse_gqa_fwd_interface_triton"),
+            ):
                 item = fixture(torch, device=device, kv_format=kv_format)
-                checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.20, rtol=0.20))
+                checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.20, rtol=0.20, phase=phase, kv_format=kv_format, operator=operator))
         item = _sm121_empty_kv_fixture(torch, device=device)
-        checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.0, rtol=0.0))
+        checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.0, rtol=0.0, phase="decode", kv_format="bf16", operator="qsa_sm121_varlen_attention"))
         # TileLang MQA currently has a BF16 executable path; its FP8 KV
         # support is not silently inferred from the GQA fixtures.
-        for fixture in (_mqa_prefill_fixture, _mqa_decode_fixture):
+        for fixture, phase, operator in (
+            (_mqa_prefill_fixture, "prefill", "qsa_mqa_prefill"),
+            (_mqa_decode_fixture, "decode", "qsa_mqa_decode"),
+        ):
             item = fixture(torch, device=device)
-            checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.20, rtol=0.20))
+            checks.append(_assert_close(item["name"], item["actual"], item["expected"], atol=0.20, rtol=0.20, phase=phase, kv_format="bf16", operator=operator))
         return {"manifest": manifest, "status": "pass" if all(item["passed"] for item in checks) else "fail", "checks": checks}
     except (ImportError, RuntimeError, ValueError, TypeError) as exc:
         return {

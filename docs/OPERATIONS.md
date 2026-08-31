@@ -70,6 +70,16 @@ python3 scripts/jit_audit.py --execute --worker-ssh gx10-02@192.168.100.11 \
   --worker-cache-base /home/gx10-02/qwen38-gb10-engine/.cache/q38-engine \
   --required-cache-roots triton
 
+# M0: compare a deterministic request captured before/after a clean restart
+# on both ranks. This verifier is side-effect free and requires complete raw
+# token/provenance hashes; it never restarts a serving process itself.
+python3 evals/restart_stability.py \
+  --head-before artifacts/restart/before-head.json \
+  --head-after artifacts/restart/after-head.json \
+  --worker-before artifacts/restart/before-worker.json \
+  --worker-after artifacts/restart/after-worker.json \
+  --output-dir artifacts/restart/verified
+
 # The audit's default documented unbounded family is Triton causal-conv
 # fwd/update artifacts.  A different new kernel remains an unexpected JIT;
 # only add --allow-entry-prefix for a reviewed, exact cache path.
@@ -84,6 +94,7 @@ python3 evals/release_gate.py --bang artifacts/raw/bang-001-summary.json \
   --lifecycle artifacts/raw/bang-001-lifecycle.json \
   --stream artifacts/raw/stream-smoke.json --tool artifacts/raw/tool-call-smoke.json \
   --issue artifacts/raw/issue-36537-regression.json \
+  --restart artifacts/restart/verified/restart-stability.json \
   --qsa artifacts/raw/qsa-parity.json --jit artifacts/raw/post-ready-jit-audit.json \
   --warmup artifacts/raw/warmup.json --soak artifacts/raw/native-256k-soak.json \
   --provenance artifacts/raw/<run>/manifest.json \

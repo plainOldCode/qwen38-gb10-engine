@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "repository": "sgl-project/sglang",
+  "checked_at": "2026-08-31T10:22:00Z",
+  "main_commit": "771e613d96de0ee89631bc308a2525aaeae9f13e",
+  "scope": "Qwen3.8-Flash-Next on GB10/SM121 TP2",
+  "architecture_support": {
+    "pr": 36497,
+    "state": "open",
+    "title": "Introduce Qwen 3.8 Flash Next",
+    "consumable_for_q38": false,
+    "reason": "generic Qwen support branch is not merged"
+  },
+  "portability_proposal": {
+    "pr": 37213,
+    "state": "open",
+    "draft": true,
+    "title": "[XPU] Qwen3.8-flash-next enablement",
+    "stage_1": "functional E2E complete",
+    "stage_2": "performance not started",
+    "consumable_for_q38": false,
+    "reason": "XPU portability work; not a CUDA/GB10 graph-correctness release"
+  },
+  "merged_related_changes": [
+    {
+      "pr": 37164,
+      "merge_commit": "5d12ad4fd76fd0e169c6c70bafade25782ff33b0",
+      "title": "[mem_cache] Move mamba state and retraction_backup into ReqKvInfo",
+      "behavior_change": false,
+      "consumable_for_q38": false,
+      "reason": "large base divergence; pure state relocation does not prove #37111/#37052 fixed"
+    },
+    {
+      "pr": 35588,
+      "title": "full prefill CUDA graph padding/EAGLE capture fixes",
+      "behavior_change": true,
+      "consumable_for_q38": false,
+      "reason": "prefill-graph path; Q38 production qualification disables prefill graphs"
+    },
+    {
+      "pr": 36845,
+      "title": "SM121 packed Triton QSA fallback",
+      "behavior_change": true,
+      "consumable_for_q38": false,
+      "reason": "already represented by the pinned vendor overlay and downstream route"
+    }
+  ],
+  "open_related_work": [
+    {"pr": 36644, "title": "FP8 QSA KV", "relevance": "format path"},
+    {"pr": 37110, "title": "EAGLE draft-extend row bounds", "relevance": "speculation metadata"},
+    {"issue": 37111, "title": "QSA + NEXTN decode graph silently corrupts output on GB10", "relevance": "graph/state correctness"},
+    {"issue": 37052, "title": "full decode graph invalid-probability asserts on GB10", "relevance": "finite-logit/graph correctness"},
+    {"issue": 36796, "title": "Qwen3.8 performance profile on 2x GB10", "relevance": "performance bottlenecks"},
+    {"issue": 36797, "title": "NVFP4 versus FP8 QSA KV performance", "relevance": "KV-format comparison"}
+  ],
+  "q38_consumption_policy": {
+    "do_not_backport_blindly": true,
+    "safe_profiles_until_graph_fix": ["a0-oracle", "a1-nextn-eager"],
+    "qualification_order": [
+      "issue-37111-and-36537",
+      "bang-001-100-cycles",
+      "warmup-and-post-ready-jit",
+      "qsa-parity",
+      "native-262144-soak",
+      "fixed-2000mhz-c1-c4-c6-throughput-and-tokens-per-joule"
+    ]
+  },
+  "links": {
+    "pr_36497": "https://github.com/sgl-project/sglang/pull/36497",
+    "pr_37213": "https://github.com/sgl-project/sglang/pull/37213",
+    "pr_37164": "https://github.com/sgl-project/sglang/pull/37164",
+    "pr_35588": "https://github.com/sgl-project/sglang/pull/35588",
+    "issue_37111": "https://github.com/sgl-project/sglang/issues/37111",
+    "issue_37052": "https://github.com/sgl-project/sglang/issues/37052"
+  }
+}

@@ -55,6 +55,7 @@ def main() -> int:
     parser.add_argument("--jit", type=Path, help="post-ready paired JIT audit artifact")
     parser.add_argument("--warmup", type=Path)
     parser.add_argument("--provenance", type=Path)
+    parser.add_argument("--restart", type=Path, help="M0 deterministic request restart-stability artifact")
     parser.add_argument("--throughput", type=Path)
     parser.add_argument("--required-cycles", type=int, default=100)
     parser.add_argument("--required-soak-seconds", type=int, default=8 * 60 * 60)
@@ -71,6 +72,7 @@ def main() -> int:
         jit=_read(args.jit) if args.jit else None,
         warmup=_read(args.warmup) if args.warmup else None,
         provenance=_read(args.provenance) if args.provenance else None,
+        restart=_read(args.restart) if args.restart else None,
         required_cycles=args.required_cycles,
         required_soak_seconds=args.required_soak_seconds,
     )

@@ -150,7 +150,11 @@ class GateTests(unittest.TestCase):
             },
             qsa={
                 "status": "pass",
-                "checks": [{"passed": True, "nonfinite_values": 0}],
+                "checks": [
+                    {"passed": True, "nonfinite_values": 0, "kind": "optimized", "phase": phase, "kv_format": kv_format}
+                    for phase in ("prefill", "decode", "verify")
+                    for kv_format in ("bf16", "fp8_e4m3")
+                ],
                 "manifest": {"phases": ["prefill", "decode", "verify"], "kv_formats": ["bf16", "fp8_e4m3"]},
             },
             jit={
@@ -171,6 +175,10 @@ class GateTests(unittest.TestCase):
             provenance={
                 "runtime_equality": {"passed": True},
                 "worker_equality": {"status": "equal"},
+            },
+            restart={
+                "status": "pass",
+                "checks": [{"name": "restart", "passed": True}],
             },
         )
         self.assertTrue(result["passed"])

@@ -406,3 +406,15 @@ vendor image and rerun, in order: issue #37111/#36537 regression, exact
 100-cycle BANG, two-mode warmup/JIT, QSA parity, native-256K soak, and the
 fixed 2,000 MHz C1/C4/C6 tokens/J comparison. Do not enable the graph profile
 for production merely because `/health` or a throughput probe succeeds.
+
+## Machine-readable upstream checkpoint
+
+The same review is recorded in
+[`vendor/upstream-status.json`](../vendor/upstream-status.json) so a future
+rebase can be compared without relying on a chat transcript. The current main
+commit is `771e613d96de0ee89631bc308a2525aaeae9f13e`. The merged
+`#37164` `ReqKvInfo` relocation is explicitly marked behavior-neutral and is
+not treated as a graph/state fix. The draft `#37213` XPU proposal is likewise
+not a CUDA/GB10 release candidate. A source update becomes consumable only
+when it is based on the generic Qwen support branch and passes the full Q38
+qualification order recorded in the JSON file.
