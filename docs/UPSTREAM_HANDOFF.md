@@ -320,3 +320,30 @@ request-slot ownership, and an eager fallback when graph metadata or logits
 are invalid. The Q38 repository owns the profile policy, canary/quarantine,
 and evidence gates; it must not advertise this diagnostic as a complete
 upstream fix.
+
+## Fused Mamba commit-index isolation (patch 015, 2026-08-31)
+
+The v6 native-256K soak still reached `NaN detected in sampler:
+next_token_logits` during the 50K cache-growth phase after the KDA finite
+guards, graph-buffer reset, and stable-slot patch were active. The pinned
+`spec_utils._verify_commit_step_indices()` used the CUDA
+`fused_commit_track_indices` helper for every CUDA verify result. Current
+SGLang main has removed that fast path and keeps the explicit Torch index
+derivation instead.
+
+Patch `015-q38-safe-mamba-commit-indices` applies that narrow isolation to the
+downstream image. The v7 A5 candidate passed the exact 100-cycle
+C1→C2→C1 BANG with rendered token counts and also passed the former v6 failure
+boundary through the first 35+ native mixed cycles; this is evidence for the
+candidate, not proof of a generic fix until the full soak and an upstream
+regression pass. The patch deliberately trades a potentially faster fused
+index calculation for deterministic request-slot/state ownership while the
+SM121 implementation is reviewed.
+
+An upstream regression should compare the fused and Torch implementations on
+CUDA with identical `accept_index`, `accept_lens`, `seq_lens`, and tracking
+intervals, then run concurrent long-prefill NEXTN verify with C1/C2 compaction.
+It should assert identical integer indices, finite target logits, and no
+cross-stream writes to another request's Mamba slot. Q38 keeps patch 015 as a
+downstream candidate and does not silently restore the fused path for a
+performance result.
