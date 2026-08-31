@@ -54,9 +54,21 @@ The exact artifacts and rank logs are retained in:
 * `/tmp/q38-evidence-v7/a5-kda-v2-bang100/`;
 * `/tmp/q38-evidence-v7/a5-kda-v2-soak/`.
 
-An eight-hour A5 native-256K soak was started after the bounded pass in
-`/tmp/a5-kda-v2-soak8h-0831` (head container) and is intentionally still
-classified as **running** until its final artifact reaches 28,800 seconds.
+The fresh-start eight-hour A5 native-256K soak did **not** reach its duration
+gate.  It stopped in cycle 0 after 151.963 s: the first
+`native-256k-thinking-tools` batch was still draining a cold 259,980-token
+prompt when the provider logged `NaN detected in sampler: next_token_logits`.
+At the first target-verify graph replay (batch size 4), all four requests
+produced the repeated raw token-ID-0 signature and were rejected with HTTP
+400 by the fail-closed canary.  The result is therefore `status=fail`, with
+`errors=4`, zero externally returned non-finite values, and zero canary
+detections in the summary because the guard rejected the corrupt requests.
+The preserved failure bundle is
+`/tmp/q38-evidence-v7/a5-kda-v2-soak8h-failed/` (result SHA-256
+`2cdfd582b63714797f44c785e43d7151dc2c5e7e720e5b3d2c3add00fc435bee`, head
+log SHA-256 `e2c5838223f734c876bcb0799204b1605baed773b3a8a0667e9b91da1abf2fae`,
+worker log SHA-256
+`94e47343912a2fee59523c4189b5278c7b6e863032a505b7ddea5c88ad6165`).
 
 ## Graph boundary and performance evidence
 
@@ -96,8 +108,9 @@ worker/graph/state path; the repository can select an eager safety profile,
 guard and quarantine corrupted lineages, and preserve evidence, but it must
 not claim that the canary or KDA wrapper is the upstream numerical fix.
 
-M6 remains open until the detached 8-hour soak, post-ready JIT audit, and the
-approved destructive recovery cases are completed.  M7 remains open until a
+M6 remains open because the eight-hour soak failed before its duration gate;
+the post-ready JIT audit and approved destructive recovery cases are also
+still open.  M7 remains open until a
 passing production A5 path (without disabling the production graph workload)
 exceeds every DeepSeek C1/C4/C6 throughput and tokens/J threshold while
 retaining the native-256K correctness gates.

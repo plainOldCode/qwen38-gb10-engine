@@ -58,8 +58,8 @@ automation slice described by M0–M5:
 The executed QSA numerical fixture now passes its six BF16/FP8/MQA checks, but
 the complete optimized-kernel/reference matrix, eight-hour soak, and
 performance/energy release gates remain open milestones. The 100-cycle live
-evidence is closed for the rebuilt image, but native-256K soak evidence is
-still running separately and is not inferred from the 100-cycle result.
+evidence is closed for the rebuilt image; the fresh-start native-256K soak
+failed in its first cycle and is not inferred from the 100-cycle result.
 No result is marked as a correctness or DeepSeek-beating pass by this
 control-plane implementation alone.
 
@@ -90,12 +90,18 @@ medians remain below the DeepSeek release references.  This confirms that the
 KDA overlay improves the target-graph A2 bounded path but is not a generic
 SGLang graph/state fix.
 
-An A5 production 8-hour native-256K soak is currently running under
-`/tmp/a5-kda-v2-soak8h-0831`; M6 is not marked complete until its final
-28,800-second artifact, post-ready JIT audit, and approved destructive
-recovery evidence exist.  M7 remains open pending a passing production
-all-graph A5 performance run that exceeds every DeepSeek throughput and
-tokens/J threshold.
+The fresh-start A5 production 8-hour native-256K soak under
+`/tmp/q38-evidence-v7/a5-kda-v2-soak8h-failed/` failed in cycle 0 after
+151.963 seconds.  During the first cold 259,980-token
+`native-256k-thinking-tools` batch, both ranks logged a sampler NaN and the
+first target-verify graph replay returned repeated raw token ID 0 for all four
+requests; the fail-closed canary returned HTTP 400 and quarantined the
+lineage.  The artifact reports `status=fail`, `errors=4`, and zero externally
+returned non-finite values; those zeros are containment postconditions, not a
+correctness pass.  M6 is therefore still open along with the post-ready JIT
+audit and approved destructive recovery evidence.  M7 remains open pending a
+passing production all-graph A5 performance run that exceeds every DeepSeek
+throughput and tokens/J threshold.
 
 ## 2026-08-29/30 live isolation update
 
