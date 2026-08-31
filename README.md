@@ -30,6 +30,8 @@ python3 evals/tool_call_smoke.py
 python3 evals/soak.py
 python3 evals/restart_stability.py --head-before before-head.json --head-after after-head.json \
   --worker-before before-worker.json --worker-after after-worker.json
+python3 evals/graph_equivalence.py --pair eager-a0.json:graph-a2.json \
+  --pair eager-a1.json:graph-a3.json
 python3 scripts/jit_audit.py
 python3 scripts/graph_audit.py /path/to/head.log /path/to/worker.log
 python3 evals/qsa_parity.py
@@ -89,6 +91,12 @@ restart on both ranks, including the complete raw-token SHA-256, rendered
 prompt/request fingerprint, source/kernel hashes, and image/NCCL hashes. The
 verifier refuses bounded token prefixes and missing paired provenance, so a
 matching decoded response cannot hide a raw-token or image mismatch.
+
+M2 graph evidence is likewise offline verification: each pair contains the
+same deterministic requests from eager and graph arms, tensor/reference
+checks, and exact integer metadata. The verifier requires C1/C2/C4 and
+effective-max grow/shrink cases plus actual graph replay; it does not infer
+equivalence from a successful HTTP response.
 
 ## License
 

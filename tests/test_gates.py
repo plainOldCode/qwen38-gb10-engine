@@ -180,6 +180,10 @@ class GateTests(unittest.TestCase):
                 "status": "pass",
                 "checks": [{"name": "restart", "passed": True}],
             },
+            graph_equivalence={
+                "status": "pass",
+                "checks": [{"name": "graph", "passed": True}],
+            },
         )
         self.assertTrue(result["passed"])
 

@@ -91,6 +91,7 @@ def evaluate_correctness(
     warmup: Mapping[str, Any] | None = None,
     provenance: Mapping[str, Any] | None = None,
     restart: Mapping[str, Any] | None = None,
+    graph_equivalence: Mapping[str, Any] | None = None,
     issue: Mapping[str, Any] | None = None,
     qsa: Mapping[str, Any] | None = None,
     jit: Mapping[str, Any] | None = None,
@@ -321,6 +322,13 @@ def evaluate_correctness(
         [
             _check("restart-stability-status", restart.get("status") == "pass", restart.get("status"), "pass"),
             _check("restart-stability-checks", _passed_checks(restart), len(restart.get("checks", [])) if isinstance(restart.get("checks"), list) else 0, "all checks pass"),
+        ]
+    )
+    graph_equivalence = graph_equivalence or {}
+    checks.extend(
+        [
+            _check("graph-equivalence-status", graph_equivalence.get("status") == "pass", graph_equivalence.get("status"), "pass"),
+            _check("graph-equivalence-checks", _passed_checks(graph_equivalence), len(graph_equivalence.get("checks", [])) if isinstance(graph_equivalence.get("checks"), list) else 0, "all eager/graph checks pass"),
         ]
     )
     return {"passed": bool(checks) and all(item["passed"] for item in checks), "checks": checks}

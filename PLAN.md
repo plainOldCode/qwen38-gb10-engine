@@ -564,6 +564,12 @@ unit tests.
   positions, and state slot IDs;
 - compare eager and repeated replay tensors.
 
+`evals/graph_equivalence.py` is the offline gate for this comparison. It
+requires A0/A2 and A1/A3 reports with complete raw-token digests, finite
+tensor checks, bit-exact integer metadata, and C1/C2/C4/effective-max
+grow/shrink cases. A graph replay log or HTTP success alone is not evidence of
+token equivalence.
+
 Exit: graph-on is token-equivalent to graph-off within declared numerical
 tolerances across batch grow/shrink cases, or the first divergent component is
 localized and fixed.

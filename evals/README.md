@@ -59,6 +59,10 @@ The other gates are intentionally separate:
   clean operator restart on both ranks. It requires a complete raw-token
   digest, request fingerprint, and equal source/kernel plus image/runtime
   hashes; it never performs the restart itself.
+* `graph_equivalence.py` compares saved eager/graph arms for M2. It requires
+  raw-token equality, finite tensor checks, bit-exact integer metadata, and
+  actual C1/C2/C4/effective-max grow/shrink graph replays; it never launches
+  or mutates CUDA Graphs.
 * `release_gate.py` evaluates saved BANG/lifecycle/soak, stream/tool, warmup,
   provenance, and throughput reports against the M6/M7 thresholds without
   contacting or mutating a server; missing evidence and non-finite numeric

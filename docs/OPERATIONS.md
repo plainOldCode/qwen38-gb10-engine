@@ -80,6 +80,13 @@ python3 evals/restart_stability.py \
   --worker-after artifacts/restart/after-worker.json \
   --output-dir artifacts/restart/verified
 
+# M2: compare A0/A2 and A1/A3 saved eager/graph runs. The input reports must
+# expose complete raw-token digests, tensor checks, and integer metadata.
+python3 evals/graph_equivalence.py \
+  --pair artifacts/graph/a0-eager.json:artifacts/graph/a2-target.json \
+  --pair artifacts/graph/a1-eager.json:artifacts/graph/a3-nextn.json \
+  --output-dir artifacts/graph/verified
+
 # The audit's default documented unbounded family is Triton causal-conv
 # fwd/update artifacts.  A different new kernel remains an unexpected JIT;
 # only add --allow-entry-prefix for a reviewed, exact cache path.
@@ -95,6 +102,7 @@ python3 evals/release_gate.py --bang artifacts/raw/bang-001-summary.json \
   --stream artifacts/raw/stream-smoke.json --tool artifacts/raw/tool-call-smoke.json \
   --issue artifacts/raw/issue-36537-regression.json \
   --restart artifacts/restart/verified/restart-stability.json \
+  --graph-equivalence artifacts/graph/verified/graph-equivalence.json \
   --qsa artifacts/raw/qsa-parity.json --jit artifacts/raw/post-ready-jit-audit.json \
   --warmup artifacts/raw/warmup.json --soak artifacts/raw/native-256k-soak.json \
   --provenance artifacts/raw/<run>/manifest.json \
